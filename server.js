@@ -48,6 +48,11 @@ try { db.exec("ALTER TABLE users ADD COLUMN kids TEXT NOT NULL DEFAULT '[]'"); }
 db.exec(`CREATE TABLE IF NOT EXISTS ratings (
   user_id TEXT NOT NULL, dish_key TEXT NOT NULL, kid_id TEXT NOT NULL, rating INTEGER NOT NULL,
   title TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, dish_key, kid_id))`);
+// One-time sign-in links for a member who forgot their password (the app sends no email):
+// made on the server with tools/login-link.js, used once, good for a day.
+db.exec("CREATE TABLE IF NOT EXISTS login_links (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+// A session that came from such a link may set a new password without the old one, for a short while.
+try { db.exec("ALTER TABLE sessions ADD COLUMN reset_until INTEGER NOT NULL DEFAULT 0"); } catch {}
 const SLOTS = ["breakfast", "lunch", "dinner", "snack"];
 const IMG_DIR = path.join(DATA_DIR, "images");
 fs.mkdirSync(IMG_DIR, { recursive: true });
@@ -85,6 +90,7 @@ function setSession(res, userId, days = SESSION_DAYS) {
   const token = newId(32);
   db.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(token, userId, Date.now() + days * 864e5);
   res.setHeader("Set-Cookie", `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.round(days * 86400)}`);
+  return token;
 }
 function clearSession(req, res) {
   const t = parseCookies(req)[COOKIE];
@@ -285,6 +291,38 @@ async function api(req, res, url, user) {
     if (!u || !verifyPassword(password, u.pass_hash)) return json(res, 401, { error: "Email or password is wrong. Try again." });
     setSession(res, u.id);
     return json(res, 200, { user: userOut(u) });
+  }
+  if (p === "/api/link-login" && m === "POST") {
+    const b = await readBody(req);
+    if (tooManyTries("link:" + clientIp(req))) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const h = sha256(String(b.token || "")), now = Date.now();
+    const link = db.prepare("SELECT user_id, expires_at FROM login_links WHERE token_hash = ?").get(h);
+    db.prepare("DELETE FROM login_links WHERE token_hash = ? OR expires_at < ?").run(h, now);
+    const u = link && link.expires_at > now ? db.prepare("SELECT id, email, name, kids FROM users WHERE id = ?").get(link.user_id) : null;
+    if (!u) return json(res, 400, { error: "This sign-in link has already been used or is too old. Ask for a new one." });
+    const token = setSession(res, u.id);
+    db.prepare("UPDATE sessions SET reset_until = ? WHERE token = ?").run(now + 30 * 60e3, token);
+    return json(res, 200, { user: userOut(u), choosePassword: true });
+  }
+  if (p === "/api/password" && m === "POST") {
+    if (!need()) return;
+    if (user.demo) return json(res, 400, { error: "The demo's password can't be changed." });
+    const t = parseCookies(req)[COOKIE];
+    const sess = t ? db.prepare("SELECT reset_until FROM sessions WHERE token = ? AND user_id = ?").get(t, user.id) : null;
+    if (!sess) return json(res, 401, { error: "Please sign in." });
+    const b = await readBody(req);
+    const password = String(b.password || "");
+    if (password.length < 6) return json(res, 400, { error: "Choose a password with at least 6 characters." });
+    if (!(sess.reset_until > Date.now())) {
+      if (tooManyTries("pw:" + user.id)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+      const row = db.prepare("SELECT pass_hash FROM users WHERE id = ?").get(user.id);
+      if (!verifyPassword(String(b.current || ""), row.pass_hash)) return json(res, 400, { error: "Your current password isn't right." });
+    }
+    db.prepare("UPDATE users SET pass_hash = ? WHERE id = ?").run(hashPassword(password), user.id);
+    // Every other device signs in again with the new password; this one stays signed in.
+    db.prepare("DELETE FROM sessions WHERE user_id = ? AND token != ?").run(user.id, t);
+    db.prepare("UPDATE sessions SET reset_until = 0 WHERE token = ?").run(t);
+    return json(res, 200, { ok: true });
   }
   if (p === "/api/logout" && m === "POST") { clearSession(req, res); if (user?.demo) dropUser(user.id); return json(res, 200, { ok: true }); }
 

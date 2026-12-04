@@ -190,7 +190,7 @@
         <section class="card" aria-labelledby="accHead">
           <h2 id="accHead">Account</h2>
           <p class="who" id="setWho"></p>
-          <div><button type="button" class="btn sm danger" id="signOutBtn"><span data-icon="logout"></span>Sign out</button></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm" id="pwBtn">Change password</button><button type="button" class="btn sm danger" id="signOutBtn"><span data-icon="logout"></span>Sign out</button></div>
         </section>
       </div>
     </section>
@@ -352,6 +352,31 @@
         <button type="button" class="btn primary" data-close>Done</button>
       </div>
     </div>
+  </div>
+</dialog>
+
+<!-- Choose a new password -->
+<dialog class="sheet" id="pwSheet" aria-labelledby="pwTitle">
+  <div class="scrim" data-close></div>
+  <div class="panel">
+    <div class="grab"></div>
+    <form class="pscroll" id="pwForm" novalidate>
+      <div class="phd"><h2 id="pwTitle">Choose a new password</h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="pbd">
+        <p style="margin:0" id="pwIntro"></p>
+        <input type="email" id="pwUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none">
+        <div class="field" id="pwCurField">
+          <label class="label" for="pwCur">Current password</label>
+          <input class="input" id="pwCur" type="password" autocomplete="current-password">
+        </div>
+        <div class="field">
+          <label class="label" for="pwNew">New password</label>
+          <input class="input" id="pwNew" type="password" autocomplete="new-password" minlength="6" placeholder="At least 6 characters">
+        </div>
+        <p class="hint err" id="pwErr" hidden></p>
+      </div>
+      <div class="pft"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Later</button><button type="submit" class="btn primary" id="pwSave">Save password</button></div>
+    </form>
   </div>
 </dialog>
 

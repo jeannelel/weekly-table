@@ -1168,6 +1168,7 @@
     renderKidEditor();
     $("#setWho").innerHTML = user.demo ? `You're trying the <strong>demo</strong>. Change anything you like: this copy is only yours, and it's cleared when you sign out or after a day.`
       : `Signed in as <strong>${esc(user.name || user.email)}</strong>${user.name ? ` (${esc(user.email)})` : ""}`;
+    $("#pwBtn").hidden = !!user.demo;
     renderInstall();
     loadKeys();
   }
@@ -1213,6 +1214,31 @@
     if (k.name.trim() && kids.some((x) => x.id === k.id) && !(await confirmSheet(`Remove ${k.name}?`, `Their meal ratings will be deleted too.`))) return;
     kidDraft.splice(kidDraft.indexOf(k), 1); renderKidEditor(); saveKids();
   });
+  // A new password: after a one-time sign-in link (no old password needed), or from Account.
+  function openPasswordSheet(viaLink) {
+    $("#pwIntro").textContent = viaLink ? "You're signed in. Choose a new password so you can sign in again next time. Let your browser save it for you."
+      : "Enter your current password, then the new one. Other devices will need to sign in again with the new one.";
+    $("#pwCurField").hidden = viaLink;
+    $("#pwUser").value = user?.email || "";
+    $("#pwCur").value = ""; $("#pwNew").value = ""; $("#pwErr").hidden = true;
+    openSheet($("#pwSheet"));
+    setTimeout(() => (viaLink ? $("#pwNew") : $("#pwCur")).focus(), 120);
+  }
+  $("#pwBtn").addEventListener("click", () => openPasswordSheet(false));
+  $("#pwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const err = $("#pwErr"); err.hidden = true;
+    const password = $("#pwNew").value;
+    if (password.length < 6) { err.textContent = "Choose a password with at least 6 characters."; err.hidden = false; $("#pwNew").focus(); return; }
+    $("#pwSave").disabled = true;
+    try {
+      await call("POST", "/api/password", { password, current: $("#pwCur").value });
+      await closeSheet($("#pwSheet"));
+      toast("Password saved");
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    finally { $("#pwSave").disabled = false; }
+  });
+
   $("#signOutBtn").addEventListener("click", async () => { try { await call("POST", "/api/logout"); } catch {} user = null; showSignedOut(); });
 
   // Install as an app
@@ -1327,7 +1353,16 @@
 
   hydrate();
   setMode("signin");
-  call("GET", "/api/me").then((d) => (d.user ? showSignedIn(d.user) : showSignedOut())).catch(showSignedOut);
+  // A one-time sign-in link (#signin=...) signs in once, then asks for a new password.
+  const linkToken = /^#signin=([A-Za-z0-9_-]{16,})$/.exec(location.hash)?.[1];
+  if (linkToken) {
+    history.replaceState(null, "", location.pathname + "#week");
+    call("POST", "/api/link-login", { token: linkToken })
+      .then((d) => { showSignedIn(d.user); if (d.choosePassword) setTimeout(() => openPasswordSheet(true), 500); })
+      .catch((ex) => { showSignedOut(); $("#authErr").textContent = ex.message; $("#authErr").hidden = false; });
+  } else call("GET", "/api/me").then((d) => (d.user ? showSignedIn(d.user) : showSignedOut())).catch(showSignedOut);
+  // Opening a sign-in link in a tab that already shows the app only changes the #, so start fresh.
+  window.addEventListener("hashchange", () => { if (/^#signin=/.test(location.hash)) location.reload(); });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
     window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
   }
