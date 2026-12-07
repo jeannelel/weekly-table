@@ -47,16 +47,21 @@
         </div>
         <div class="field">
           <label class="label" for="aEmail">Email</label>
-          <input class="input" id="aEmail" type="email" autocomplete="email" inputmode="email" required placeholder="you@example.com">
+          <input class="input" id="aEmail" type="email" autocomplete="username webauthn" inputmode="email" required placeholder="you@example.com">
         </div>
         <div class="field">
           <label class="label" for="aPass">Password</label>
           <input class="input" id="aPass" type="password" autocomplete="current-password" required minlength="6" placeholder="At least 6 characters">
         </div>
+        <label class="switch remember"><input type="checkbox" id="aRemember" checked>Keep me signed in</label>
         <p class="hint err" id="authErr" hidden></p>
         <p class="hint ok" id="authOk" hidden></p>
         <button class="btn primary lg block" type="submit" id="authSubmit">Sign in</button>
       </form>
+      <div class="pkway" id="pkWay" hidden>
+        <p class="orline">or</p>
+        <button class="btn lg block" type="button" id="pkBtn"><span data-icon="key"></span>Sign in with a passkey</button>
+      </div>
       <p class="switchrow" id="switchRow"></p>
       <p class="hint center" id="forgotHint">Forgot your password? Ask the person who looks after your family to make you a sign-in link from Family &amp; settings.</p>
       <p class="hint center" id="forgotRow" hidden><button type="button" class="linkbtn" id="forgotBtn">Forgot your password?</button></p>
@@ -193,6 +198,12 @@
           <h2 id="installHead"><span data-icon="phone"></span>Put it on your home screen</h2>
           <p id="installText"></p>
           <div><button type="button" class="btn sm primary" id="installBtn" hidden>Install the app</button></div>
+        </section>
+        <section class="card" id="pkCard" hidden aria-labelledby="pkHead">
+          <h2 id="pkHead"><span data-icon="key"></span>Passkeys</h2>
+          <p>Sign in with Face ID, your fingerprint or your phone's code, with no password to type. Add one on each phone or computer you use. A passkey made on an iPhone also works on your other Apple devices.</p>
+          <div id="pkList" style="display:flex;flex-direction:column;gap:8px"></div>
+          <div><button type="button" class="btn sm primary" id="pkAdd"><span data-icon="plus"></span>Add a passkey</button></div>
         </section>
         <section class="card" aria-labelledby="claudeHead">
           <h2 id="claudeHead"><span data-icon="sparkle"></span>Use it from Claude</h2>

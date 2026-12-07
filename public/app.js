@@ -91,6 +91,7 @@
     phone: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
     logout: '<path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M10 8l-4 4 4 4M6 12h10"/>',
     download: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/>',
+    key: '<circle cx="7.5" cy="15.5" r="4"/><path d="M10.4 12.6L20 3M16.5 6.5l3 3M13.8 9.2l2 2"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
     open: '<path d="M4 5.5C6.5 4 9.5 4 12 6c2.5-2 5.5-2 8-.5V19c-2.5-1.5-5.5-1.5-8 .5-2.5-2-5.5-2-8-.5z"/><path d="M12 6v13.5"/>',
   };
@@ -638,11 +639,13 @@
     };
     grab.addEventListener("pointerup", end); grab.addEventListener("pointercancel", end);
   }
-  function confirmSheet(title, text, ok = "Remove") {
+  // onYes runs inside the tap itself, for things the browser only allows straight from a tap (like Face ID).
+  function confirmSheet(title, text, ok = "Remove", onYes, cancel = "Cancel") {
     return new Promise((resolve) => {
       const d = $("#confirm"); let yes = false;
       $("#cTitle").textContent = title; $("#cText").textContent = text; $("#cOk").textContent = ok;
-      $("#cOk").onclick = () => { yes = true; closeSheet(d); };
+      d.querySelector(".pft [data-close]").textContent = cancel;
+      $("#cOk").onclick = () => { yes = true; onYes?.(); closeSheet(d); };
       d.addEventListener("close", () => resolve(yes), { once: true });
       openSheet(d);
     });
@@ -1667,6 +1670,7 @@
     renderFamCard(); loadFamily();
     renderAccount(); loadDevices();
     renderInstall();
+    loadPasskeys();
     loadKeys();
   }
 
@@ -1973,6 +1977,146 @@
   };
   window.addEventListener("scroll", onScroll, { passive: true });
 
+  // ---------- passkeys ----------
+  // Sign in with Face ID, a fingerprint or the phone's code. A passkey belongs to one web address, so they're
+  // only offered on the app's real address (the server says which).
+  let pkOrigin = "";
+  const pkReady = () => !!(window.PublicKeyCredential && navigator.credentials?.get) && !!pkOrigin && pkOrigin === location.origin;
+  const b64u = (buf) => { let t = ""; for (const x of new Uint8Array(buf)) t += String.fromCharCode(x); return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+  const unb64u = (v) => Uint8Array.from(atob(String(v).replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  // Safari only opens Face ID straight from a tap, with nothing to wait for first, so the server's
+  // one-time challenge is fetched ahead of the tap.
+  const pkPrep = {};
+  const pkUrl = (kind) => (kind === "make" ? "/api/passkeys/register-options" : "/api/passkeys/login-options");
+  function pkWarm(kind) {
+    delete pkPrep[kind];
+    call("POST", pkUrl(kind)).then((d) => { pkPrep[kind] = { o: d.publicKey, at: Date.now() }; }).catch(() => {});
+  }
+  function pkTake(kind) {
+    const got = pkPrep[kind]; delete pkPrep[kind];
+    return got && Date.now() - got.at < 4 * 60e3 ? got.o : null;
+  }
+  const forgetPasskey = (id) => { try { PublicKeyCredential.signalUnknownCredential?.({ rpId: location.hostname, credentialId: id })?.catch(() => {}); } catch {} };
+  function deviceName() {
+    const ua = navigator.userAgent;
+    const dev = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iPad"
+      : /Android/.test(ua) ? "Android phone" : /Mac OS X|Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows computer"
+      : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux computer" : "This device";
+    const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
+    return br && !/iPhone|iPad/.test(dev) ? `${dev}, ${br}` : dev;
+  }
+
+  // Signing in with one: from the button, or picked straight from the email box's suggestions.
+  let pkCtl = null;
+  const pkStop = () => { const c = pkCtl; pkCtl = null; c?.abort(); };
+  async function pkArm() {
+    pkStop();
+    const on = pkReady() && mode === "signin" && !user;
+    $("#pkWay").hidden = !on;
+    if (!on) return;
+    pkWarm("use");
+    let auto = false;
+    try { auto = await PublicKeyCredential.isConditionalMediationAvailable?.(); } catch {}
+    if (auto && !user && mode === "signin" && !pkCtl) pkSignIn(true);
+  }
+  async function pkSignIn(fromAutofill) {
+    const err = $("#authErr");
+    let o = fromAutofill ? null : pkTake("use");
+    pkStop();
+    const ctl = new AbortController(); pkCtl = ctl;
+    let cred;
+    try {
+      if (!o) o = (await call("POST", pkUrl("use"))).publicKey;
+      if (ctl.signal.aborted) return;
+      cred = await navigator.credentials.get({ publicKey: { ...o, challenge: unb64u(o.challenge) }, signal: ctl.signal, ...(fromAutofill ? { mediation: "conditional" } : {}) });
+    } catch (e) {
+      if (ctl.signal.aborted || e.name === "AbortError") return;
+      if (!fromAutofill) {
+        err.textContent = e.status ? e.message : e.name === "NotAllowedError" ? "No passkey was used. Try again, or sign in with your password." : "Passkeys don't work in this browser. Sign in with your password.";
+        err.hidden = false;
+        pkArm();
+      }
+      return;
+    } finally { if (pkCtl === ctl) pkCtl = null; }
+    if (!cred) return;
+    const r = cred.response;
+    err.hidden = true;
+    try {
+      const d = await call("POST", "/api/passkeys/login", {
+        id: cred.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature),
+        userHandle: r.userHandle ? b64u(r.userHandle) : "", remember: $("#aRemember").checked,
+      });
+      showSignedIn(d.user);
+    } catch (ex) {
+      if (ex.status === 404) forgetPasskey(cred.id);
+      err.textContent = ex.message; err.hidden = false;
+      pkArm();
+    }
+  }
+  $("#pkBtn").addEventListener("click", () => pkSignIn(false));
+
+  // Making one: from Family & settings, or when offered once after signing in with a password.
+  async function addPasskey() {
+    let o = pkTake("make"), cred;
+    try {
+      if (!o) o = (await call("POST", pkUrl("make"))).publicKey;
+      cred = await navigator.credentials.create({ publicKey: {
+        ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
+        excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: unb64u(c.id) })),
+      } });
+    } catch (e) {
+      pkWarm("make");
+      if (e.name === "InvalidStateError") return toast("This device already has a passkey for you.");
+      if (e.name === "NotAllowedError" || e.name === "AbortError") return; // cancelled
+      return toast(e.status ? e.message : "This browser couldn't make a passkey. Try Safari or Chrome.");
+    }
+    pkWarm("make");
+    if (!cred) return;
+    try {
+      const r = cred.response;
+      const d = await call("POST", "/api/passkeys/register", {
+        clientDataJSON: b64u(r.clientDataJSON), attestationObject: b64u(r.attestationObject),
+        transports: r.getTransports?.() || [], name: deviceName(),
+      });
+      renderPasskeys(d.passkeys);
+      toast("Passkey added. Next time, sign in with it.");
+    } catch (ex) { toast(ex.message); }
+  }
+  function renderPasskeys(list) {
+    const when = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    $("#pkList").innerHTML = list.map((k) => `<div class="keyrow"><span class="meta"><strong>${esc(k.name)}</strong> · added ${when(k.createdAt)}${k.lastUsed ? ` · last used ${when(k.lastUsed)}` : ""}</span><button type="button" class="iconbtn ghost" data-delpk="${esc(k.id)}" aria-label="Remove this passkey" title="Remove">${icon("trash")}</button></div>`).join("");
+  }
+  async function loadPasskeys() {
+    const card = $("#pkCard");
+    card.hidden = !user || !!user.demo || !pkReady();
+    if (card.hidden) return;
+    pkWarm("make");
+    try { renderPasskeys((await call("GET", "/api/passkeys")).passkeys); } catch (e) { console.error(e); }
+  }
+  $("#pkAdd").addEventListener("click", () => addPasskey());
+  $("#pkList").addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-delpk]"); if (!t) return;
+    const id = t.dataset.delpk;
+    if (!(await confirmSheet("Remove this passkey?", "It won't sign you in anymore. You can add a new one any time."))) return;
+    try { renderPasskeys((await call("DELETE", `/api/passkeys/${id}`)).passkeys); forgetPasskey(id); toast("Passkey removed"); }
+    catch (ex) { toast(ex.message); }
+  });
+  // Asked once per device, after signing in with a password, where the device can unlock with Face ID or a fingerprint.
+  const PK_ASKED = "wt-pk-asked";
+  async function pkOffer() {
+    if (!user || user.demo || !pkReady()) return;
+    try { if (localStorage.getItem(PK_ASKED)) return; } catch { return; }
+    let can = false;
+    try { can = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch {}
+    if (!can) return;
+    try { localStorage.setItem(PK_ASKED, "1"); } catch {}
+    pkWarm("make");
+    setTimeout(() => {
+      if (!user || $$("dialog[open]").length) return;
+      confirmSheet("Sign in faster next time?", "Add a passkey and you'll sign in with Face ID, your fingerprint or your phone's code. No password to type.", "Add a passkey", addPasskey, "Not now");
+    }, 1400);
+  }
+
   // ---------- sign in / sign up ----------
   let mode = "signin", mailOn = false;
   function setMode(m) {
@@ -1986,7 +2130,9 @@
     $("#authSubmit").textContent = m === "signup" ? "Create account" : "Sign in";
     $("#switchRow").innerHTML = m === "signup" ? `Already have an account? <button type="button" class="linkbtn" id="toSignIn">Sign in</button>` : `New here? <button type="button" class="linkbtn" id="toSignUp">Create an account</button>`;
     $("#aPass").autocomplete = m === "signup" ? "new-password" : "current-password";
+    $("#aEmail").autocomplete = m === "signup" ? "email" : "username webauthn"; // "webauthn": passkeys show up in its suggestions
     $("#authErr").hidden = true;
+    pkArm();
   }
   $("#landing").addEventListener("click", (e) => { if (e.target.id === "toSignUp") setMode("signup"); if (e.target.id === "toSignIn") setMode("signin"); });
   // Forgot your password? A link to choose a new one arrives by email (when the app has email set up).
@@ -2009,23 +2155,26 @@
     if (!email || !password) { err.textContent = "Fill in your email and password."; err.hidden = false; return; }
     $("#authSubmit").disabled = true;
     try {
-      const d = await call("POST", mode === "signup" ? "/api/signup" : "/api/login", { email, password, name: $("#aName").value.trim(), today: isoDate(new Date()) });
+      const d = await call("POST", mode === "signup" ? "/api/signup" : "/api/login", { email, password, name: $("#aName").value.trim(), today: isoDate(new Date()), remember: $("#aRemember").checked });
       // A brand-new account that came from an invite joins that family straight away.
       const token = pendingJoin();
       if (token && mode === "signup" && !d.user.demo) {
         clearJoin();
         try { const j = await call("POST", "/api/join", { token }); showSignedIn(j.user); toast(`Welcome to ${j.user.family.name || "the family"}`); }
         catch (ex) { showSignedIn(d.user); toast(ex.message); }
+        pkOffer();
         return;
       }
       showSignedIn(d.user);
       if (d.user.demo) setTimeout(() => toast("Welcome to the demo. Try anything: this copy is all yours.", { label: "Got it", run() {} }), 900);
+      else pkOffer();
     } catch (ex) { err.textContent = ex.message; err.hidden = false; }
     finally { $("#authSubmit").disabled = false; }
   });
 
   function showSignedIn(u) {
     user = u; kids = u.kids || [];
+    pkStop();
     $("#landing").hidden = true; $("#app").hidden = false;
     $("#meBtn").textContent = initial(u.name || u.email);
     weekStart = mondayOf(new Date()); meals = []; recipes = []; shared = []; ratings = {}; loadingWeek = true; weekCache.clear();
@@ -2103,9 +2252,9 @@
       .then((d) => { showSignedIn(d.user); if (d.choosePassword) setTimeout(() => openPasswordSheet(true), 500); })
       .catch((ex) => {
         showSignedOut(); $("#authErr").textContent = ex.message; $("#authErr").hidden = false;
-        call("GET", "/api/me").then((d) => { mailOn = !!d.mail; $("#forgotHint").hidden = mailOn; $("#forgotRow").hidden = !mailOn; }).catch(() => {});
+        call("GET", "/api/me").then((d) => { mailOn = !!d.mail; pkOrigin = d.passkeys || ""; $("#forgotHint").hidden = mailOn; $("#forgotRow").hidden = !mailOn; pkArm(); }).catch(() => {});
       });
-  } else call("GET", "/api/me").then((d) => { mailOn = !!d.mail; d.user ? showSignedIn(d.user) : showSignedOut(); }).catch(showSignedOut);
+  } else call("GET", "/api/me").then((d) => { mailOn = !!d.mail; pkOrigin = d.passkeys || ""; d.user ? showSignedIn(d.user) : showSignedOut(); }).catch(showSignedOut);
   // Opening a sign-in link in a tab that already shows the app only changes the #, so start fresh.
   window.addEventListener("hashchange", () => { if (/^#(signin|join)=/.test(location.hash)) location.reload(); });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {

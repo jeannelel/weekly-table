@@ -13,7 +13,9 @@ const { DatabaseSync } = require("node:sqlite");
 const PORT = Number(process.env.PORT || 8080);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const PUBLIC_DIR = path.join(__dirname, "public");
-const SESSION_DAYS = 90;
+// "Keep me signed in" lasts a year and renews itself while the app is used, so only a year away signs you out.
+// Without it, the sign-in ends when the browser closes, or after 12 hours without using the app.
+const SESSION_DAYS = 365, SHORT_SESSION_HOURS = 12;
 const COOKIE = "wt_session";
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -60,6 +62,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS ratings (
 db.exec("CREATE TABLE IF NOT EXISTS login_links (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL)");
 // A session that came from such a link may set a new password without the old one, for a short while.
 try { db.exec("ALTER TABLE sessions ADD COLUMN reset_until INTEGER NOT NULL DEFAULT 0"); } catch {}
+// 1 = "Keep me signed in" (every sign-in before this choice existed counts as yes), 0 = only until the browser closes.
+try { db.exec("ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1"); } catch {}
 const SLOTS = ["breakfast", "lunch", "dinner", "snack"];
 const IMG_DIR = path.join(DATA_DIR, "images");
 fs.mkdirSync(IMG_DIR, { recursive: true });
@@ -100,10 +104,15 @@ function verifyPassword(pw, stored) {
   const want = Buffer.from(hash, "base64url");
   return want.length === check.length && crypto.timingSafeEqual(want, check);
 }
-function setSession(res, userId, days = SESSION_DAYS) {
+// A cookie with no Max-Age is forgotten when the browser closes.
+const sessionCookie = (token, days) => `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax${days ? `; Max-Age=${Math.round(days * 86400)}` : ""}`;
+const sessionLife = (remember) => (remember ? SESSION_DAYS * 864e5 : SHORT_SESSION_HOURS * 3600e3);
+// days: a fixed length that never renews (the demo).
+function setSession(res, userId, { remember = true, days = 0 } = {}) {
   const token = newId(32);
-  db.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(token, userId, Date.now() + days * 864e5);
-  res.setHeader("Set-Cookie", `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.round(days * 86400)}`);
+  db.prepare("INSERT INTO sessions (token, user_id, expires_at, remember) VALUES (?, ?, ?, ?)")
+    .run(token, userId, Date.now() + (days ? days * 864e5 : sessionLife(remember)), remember ? 1 : 0);
+  res.setHeader("Set-Cookie", sessionCookie(token, days || (remember ? SESSION_DAYS : 0)));
   return token;
 }
 function clearSession(req, res) {
@@ -123,7 +132,8 @@ const userOut = (r) => r ? {
 } : null;
 const getUser = (id) => userOut(db.prepare(`SELECT u.id, u.email, u.name, u.family_id, f.name AS fname, f.kids AS fkids, f.owner_id
   FROM users u LEFT JOIN families f ON f.id = u.family_id WHERE u.id = ?`).get(id));
-function currentUser(req) {
+// With res: a sign-in that's in use is renewed (at most once a day, or every 15 minutes for a short one).
+function currentUser(req, res) {
   const auth = req.headers.authorization || "";
   if (/^bearer\s+/i.test(auth)) {
     const row = db.prepare("SELECT id, user_id FROM api_tokens WHERE token_hash = ?").get(sha256(auth.replace(/^bearer\s+/i, "").trim()));
@@ -131,8 +141,17 @@ function currentUser(req) {
     return null;
   }
   const t = parseCookies(req)[COOKIE]; if (!t) return null;
-  const row = db.prepare("SELECT user_id FROM sessions WHERE token = ? AND expires_at > ?").get(t, Date.now());
-  return row ? getUser(row.user_id) : null;
+  const now = Date.now();
+  const row = db.prepare("SELECT user_id, expires_at, remember FROM sessions WHERE token = ? AND expires_at > ?").get(t, now);
+  const u = row ? getUser(row.user_id) : null;
+  if (u && res && !u.demo) {
+    const life = sessionLife(row.remember);
+    if (row.expires_at < now + life - (row.remember ? 864e5 : 15 * 60e3)) {
+      db.prepare("UPDATE sessions SET expires_at = ? WHERE token = ?").run(now + life, t);
+      if (row.remember) res.setHeader("Set-Cookie", sessionCookie(t, SESSION_DAYS));
+    }
+  }
+  return u;
 }
 // The same dish key is computed in the browser (index.html): the recipe id for a link, else the tidied name.
 const normTitle = (t) => String(t || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120);
@@ -147,6 +166,93 @@ function tooManyTries(key, max = 10) {
   recent.push(now); attempts.set(key, recent);
   return recent.length > max;
 }
+
+// ---------- passkeys: sign in with Face ID, a fingerprint or the phone's code ----------
+// Standard WebAuthn, no extra packages. A passkey belongs to one web address, the one in PUBLIC_URL, so
+// passkeys are off when that isn't set. Each device keeps its private half; the server stores only the public half.
+db.exec(`CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL,
+  alg INTEGER NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0, transports TEXT NOT NULL DEFAULT '[]',
+  name TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_used INTEGER NOT NULL DEFAULT 0)`);
+db.exec("CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys (user_id)");
+const RP = (() => {
+  try {
+    const u = new URL(process.env.PUBLIC_URL || "");
+    if (u.protocol !== "https:" && u.hostname !== "localhost") return null;
+    return { id: u.hostname, origin: u.origin, hash: crypto.createHash("sha256").update(u.hostname).digest() };
+  } catch { return null; }
+})();
+// Every passkey request gets a fresh random challenge that works once, for 5 minutes.
+const challenges = new Map();
+function newChallenge(kind, userId = "") {
+  const now = Date.now();
+  if (challenges.size > 1000) for (const [k, c] of challenges) if (c.exp < now) challenges.delete(k);
+  if (challenges.size > 5000) return null;
+  const c = crypto.randomBytes(32).toString("base64url");
+  challenges.set(c, { kind, userId, exp: now + 5 * 60e3 });
+  return c;
+}
+function takeChallenge(clientData, kind, userId = "") {
+  const c = challenges.get(String(clientData?.challenge || ""));
+  if (c) challenges.delete(clientData.challenge);
+  return !!c && c.kind === kind && c.userId === userId && c.exp > Date.now();
+}
+const unb64 = (v) => Buffer.from(String(v || ""), "base64url");
+// The browser's signed note: which page asked, for which challenge.
+function clientDataOf(b64, type, kind, userId) {
+  const raw = unb64(b64);
+  const cd = JSON.parse(raw.toString("utf8"));
+  const fresh = takeChallenge(cd, kind, userId); // used up even when the rest fails
+  if (!fresh || cd.type !== type || cd.origin !== RP.origin) throw new Error("client data");
+  return raw;
+}
+// The device's note: for this site, a person was present (UP) and unlocked it with Face ID, a fingerprint or a code (UV).
+function authDataOf(ad) {
+  if (ad.length < 37 || !ad.subarray(0, 32).equals(RP.hash) || !(ad[32] & 1) || !(ad[32] & 4)) throw new Error("authenticator data");
+  return { flags: ad[32], count: ad.readUInt32BE(33) };
+}
+// Reads CBOR, the small binary format a new passkey's public key comes in.
+function cbor(buf, start = 0) {
+  let i = start;
+  const byte = () => { if (i >= buf.length) throw new Error("cbor"); return buf[i++]; };
+  const take = (n) => { if (n > buf.length - i) throw new Error("cbor"); i += n; return buf.subarray(i - n, i); };
+  const item = (depth) => {
+    if (depth > 8) throw new Error("cbor");
+    const b = byte(), type = b >> 5, info = b & 31;
+    let n = info;
+    if (info === 24) n = byte();
+    else if (info === 25) n = take(2).readUInt16BE(0);
+    else if (info === 26) n = take(4).readUInt32BE(0);
+    else if (info === 27) n = Number(take(8).readBigUInt64BE(0));
+    else if (info > 27) throw new Error("cbor");
+    if (type === 0) return n;
+    if (type === 1) return -1 - n;
+    if (type === 2) return take(n);
+    if (type === 3) return take(n).toString("utf8");
+    if (type === 4 || type === 5) {
+      if (n > 100) throw new Error("cbor");
+      if (type === 4) return Array.from({ length: n }, () => item(depth + 1));
+      const m = new Map();
+      for (let k = 0; k < n; k++) { const key = item(depth + 1); m.set(key, item(depth + 1)); }
+      return m;
+    }
+    if (type === 7 && info >= 20 && info <= 22) return [false, true, null][info - 20];
+    throw new Error("cbor");
+  };
+  return item(0);
+}
+// A COSE key (CBOR map) as a Node public key. ES256 is what phones and computers use; Ed25519 and RS256 for the rest.
+function coseKey(m) {
+  if (!(m instanceof Map)) throw new Error("key");
+  const kty = m.get(1), alg = m.get(3);
+  const b = (k) => { const v = m.get(k); if (!Buffer.isBuffer(v)) throw new Error("key"); return v.toString("base64url"); };
+  let jwk;
+  if (alg === -7 && kty === 2 && m.get(-1) === 1) jwk = { kty: "EC", crv: "P-256", x: b(-2), y: b(-3) };
+  else if (alg === -8 && kty === 1 && m.get(-1) === 6) jwk = { kty: "OKP", crv: "Ed25519", x: b(-2) };
+  else if (alg === -257 && kty === 3) jwk = { kty: "RSA", n: b(-1), e: b(-2) };
+  else throw new Error("key");
+  return { alg, key: crypto.createPublicKey({ key: jwk, format: "jwk" }) };
+}
+const listPasskeys = (userId) => db.prepare("SELECT id, name, created_at AS createdAt, last_used AS lastUsed FROM passkeys WHERE user_id = ? ORDER BY created_at").all(userId);
 
 // ---------- families ----------
 // Everyone belongs to one family. Data rows keep their old column name, user_id, but hold the family id.
@@ -385,7 +491,7 @@ async function api(req, res, url, user) {
   const p = url.pathname, m = req.method;
   const need = () => { if (!user) { json(res, 401, { error: "Please sign in." }); return false; } return true; };
 
-  if (p === "/api/me" && m === "GET") return json(res, 200, { user, mail: MAIL_ON });
+  if (p === "/api/me" && m === "GET") return json(res, 200, { user, mail: MAIL_ON, passkeys: RP ? RP.origin : "" });
 
   if (p === "/api/signup" && m === "POST") {
     const b = await readBody(req);
@@ -400,7 +506,7 @@ async function api(req, res, url, user) {
       db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at, family_id) VALUES (?, ?, ?, ?, ?, ?)").run(id, email, name, hashPassword(password), Date.now(), newFamily(id, name));
       db.exec("COMMIT");
     } catch (e) { db.exec("ROLLBACK"); throw e; }
-    setSession(res, id);
+    setSession(res, id, { remember: b.remember !== false });
     return json(res, 200, { user: getUser(id) });
   }
   if (p === "/api/login" && m === "POST") {
@@ -410,13 +516,13 @@ async function api(req, res, url, user) {
       // The demo: every sign-in gets its own fresh copy of the sample family, so visitors never see each other's changes.
       if (tooManyTries("demo:" + clientIp(req))) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
       const id = createDemoCopy(b.today);
-      setSession(res, id, DEMO_HOURS / 24);
+      setSession(res, id, { days: DEMO_HOURS / 24 });
       return json(res, 200, { user: getUser(id) });
     }
     if (tooManyTries(email)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
     const u = db.prepare("SELECT id, pass_hash FROM users WHERE email = ?").get(email);
     if (!u || !verifyPassword(password, u.pass_hash)) return json(res, 401, { error: "Email or password is wrong. Try again." });
-    setSession(res, u.id);
+    setSession(res, u.id, { remember: b.remember !== false });
     return json(res, 200, { user: getUser(u.id) });
   }
   if (p === "/api/link-login" && m === "POST") {
@@ -468,6 +574,90 @@ async function api(req, res, url, user) {
     db.prepare("DELETE FROM login_links WHERE user_id = ?").run(user.id); // any other reset link stops working
     db.prepare("UPDATE sessions SET reset_until = 0 WHERE token = ?").run(t);
     return json(res, 200, { ok: true });
+  }
+  // Passkeys: make one while signed in, then sign in with it on any device that has it.
+  if (p.startsWith("/api/passkeys") && !RP) return json(res, 400, { error: "Passkeys aren't switched on here." });
+  if (p === "/api/passkeys" && m === "GET") {
+    if (!need()) return;
+    return json(res, 200, { passkeys: user.demo ? [] : listPasskeys(user.id) });
+  }
+  if (p === "/api/passkeys/register-options" && m === "POST") {
+    if (!need()) return;
+    if (user.demo) return json(res, 400, { error: "The demo can't have a passkey. Make your own account to add one." });
+    if (tooManyTries("pkmake:" + user.id, 30)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const challenge = newChallenge("make", user.id);
+    if (!challenge) return json(res, 503, { error: "Busy right now. Try again in a minute." });
+    const mine = db.prepare("SELECT id, transports FROM passkeys WHERE user_id = ?").all(user.id);
+    return json(res, 200, { publicKey: {
+      challenge, rp: { id: RP.id, name: "The Weekly Table" },
+      user: { id: Buffer.from(user.id).toString("base64url"), name: user.email, displayName: user.name || user.email },
+      pubKeyCredParams: [-7, -8, -257].map((alg) => ({ type: "public-key", alg })),
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+      // A device that already holds one of your passkeys says so, instead of making a second.
+      excludeCredentials: mine.map((k) => ({ type: "public-key", id: k.id, transports: JSON.parse(k.transports || "[]") })),
+      attestation: "none", timeout: 300000,
+    } });
+  }
+  if (p === "/api/passkeys/register" && m === "POST") {
+    if (!need()) return;
+    if (user.demo) return json(res, 400, { error: "The demo can't have a passkey." });
+    const b = await readBody(req);
+    let made;
+    try {
+      clientDataOf(b.clientDataJSON, "webauthn.create", "make", user.id);
+      const att = cbor(unb64(b.attestationObject));
+      const ad = att instanceof Map ? att.get("authData") : null;
+      if (!Buffer.isBuffer(ad) || ad.length < 55) throw new Error("authenticator data");
+      const { flags, count } = authDataOf(ad);
+      if (!(flags & 64)) throw new Error("no key");
+      // After the 37-byte header: the model id (16 bytes), the passkey's id, then its public key.
+      const idLen = ad.readUInt16BE(53);
+      if (idLen < 1 || idLen > 1023 || ad.length < 55 + idLen) throw new Error("passkey id");
+      made = { id: ad.subarray(55, 55 + idLen).toString("base64url"), count, ...coseKey(cbor(ad, 55 + idLen)) };
+    } catch { return json(res, 400, { error: "That passkey couldn't be saved. Try again." }); }
+    if (db.prepare("SELECT 1 FROM passkeys WHERE id = ?").get(made.id)) return json(res, 409, { error: "This passkey is already saved." });
+    if (db.prepare("SELECT count(*) AS n FROM passkeys WHERE user_id = ?").get(user.id).n >= 20) return json(res, 400, { error: "You have 20 passkeys. Remove one you don't use first." });
+    const transports = (Array.isArray(b.transports) ? b.transports : []).filter((t) => /^[a-z-]{2,20}$/.test(String(t))).slice(0, 6);
+    db.prepare("INSERT INTO passkeys (id, user_id, public_key, alg, sign_count, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(made.id, user.id, made.key.export({ type: "spki", format: "der" }).toString("base64url"), made.alg, made.count,
+        JSON.stringify(transports), clean(b.name, 60).trim() || "Passkey", Date.now());
+    return json(res, 200, { passkeys: listPasskeys(user.id) });
+  }
+  const pkDel = m === "DELETE" && /^\/api\/passkeys\/([A-Za-z0-9_-]{1,1400})$/.exec(p);
+  if (pkDel) {
+    if (!need()) return;
+    db.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ?").run(pkDel[1], user.id);
+    return json(res, 200, { passkeys: listPasskeys(user.id) });
+  }
+  if (p === "/api/passkeys/login-options" && m === "POST") {
+    if (tooManyTries("pkopt:" + clientIp(req), 100)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const challenge = newChallenge("use");
+    if (!challenge) return json(res, 503, { error: "Busy right now. Try again in a minute." });
+    return json(res, 200, { publicKey: { challenge, rpId: RP.id, userVerification: "required", timeout: 300000 } });
+  }
+  if (p === "/api/passkeys/login" && m === "POST") {
+    const b = await readBody(req);
+    if (tooManyTries("pk:" + clientIp(req), 30)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const fail = () => json(res, 400, { error: "That passkey didn't work. Try again, or sign in with your password." });
+    let pk;
+    try {
+      const cd = clientDataOf(b.clientDataJSON, "webauthn.get", "use", "");
+      const ad = unb64(b.authenticatorData);
+      const { count } = authDataOf(ad);
+      pk = db.prepare("SELECT * FROM passkeys WHERE id = ?").get(unb64(b.id).toString("base64url"));
+      if (!pk) return json(res, 404, { error: "This passkey isn't on any account here anymore. Sign in with your password, then add a new one." });
+      if (b.userHandle && unb64(b.userHandle).toString("utf8") !== pk.user_id) return fail();
+      const key = crypto.createPublicKey({ key: unb64(pk.public_key), format: "der", type: "spki" });
+      const signed = Buffer.concat([ad, crypto.createHash("sha256").update(cd).digest()]);
+      if (!crypto.verify(pk.alg === -8 ? null : "sha256", signed, key, unb64(b.signature))) return fail();
+      // A counter that goes backwards means a copied passkey. (Most phones keep it at 0, which is fine.)
+      if ((count || pk.sign_count) && count <= pk.sign_count) return fail();
+      db.prepare("UPDATE passkeys SET sign_count = ?, last_used = ? WHERE id = ?").run(count, Date.now(), pk.id);
+    } catch { return fail(); }
+    const u = getUser(pk.user_id);
+    if (!u) return fail();
+    setSession(res, u.id, { remember: b.remember !== false });
+    return json(res, 200, { user: u });
   }
   if (p === "/api/logout" && m === "POST") { clearSession(req, res); if (user?.demo) dropUser(user.id); return json(res, 200, { ok: true }); }
 
@@ -833,7 +1023,7 @@ async function api(req, res, url, user) {
     try {
       const others = leaveFamily(user.id, user.fid);
       if (!others) deleteFamilyData(user.fid);
-      for (const t of ["sessions", "api_tokens", "login_links"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
+      for (const t of ["sessions", "api_tokens", "login_links", "passkeys"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
       db.prepare("DELETE FROM invites WHERE created_by = ?").run(user.id);
       db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
       db.exec("COMMIT");
@@ -1138,7 +1328,7 @@ function imagePath(userId, file) {
   return "";
 }
 function dropUser(id) {
-  for (const t of ["meals", "recipes", "ratings", "api_tokens", "sessions", "login_links"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+  for (const t of ["meals", "recipes", "ratings", "api_tokens", "sessions", "login_links", "passkeys"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
   for (const t of ["shop_ticks", "invites"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(id);
   db.prepare("DELETE FROM families WHERE id = ?").run(id);
   db.prepare("DELETE FROM users WHERE id = ?").run(id);
@@ -1278,7 +1468,7 @@ http.createServer(async (req, res) => {
     return;
   }
   if (url.pathname.startsWith("/api/")) {
-    try { await api(req, res, url, currentUser(req)); }
+    try { await api(req, res, url, currentUser(req, res)); }
     catch (e) { console.error(e); if (!res.headersSent) json(res, 500, { error: "Something went wrong. Please try again." }); }
     return;
   }
