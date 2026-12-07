@@ -63,7 +63,7 @@ spec:
                     fsGroup: 1000
                   containers:
                     - name: weekly-table
-                      image: ghcr.io/jeannelel/weekly-table:sha-4b93eb5
+                      image: ghcr.io/jeannelel/weekly-table:sha-7d52585
                       ports:
                         - name: http
                           containerPort: 8080
@@ -79,15 +79,29 @@ spec:
                       volumeMounts:
                         - name: data
                           mountPath: /data
+                      # The disk on this server can stall for a while. Give the app time to start, and only
+                      # restart it after two minutes of no answer: a restart in the middle of a stall makes it worse.
+                      startupProbe:
+                        httpGet:
+                          path: /healthz
+                          port: http
+                        periodSeconds: 10
+                        timeoutSeconds: 5
+                        failureThreshold: 30
                       readinessProbe:
                         httpGet:
                           path: /healthz
                           port: http
+                        periodSeconds: 10
+                        timeoutSeconds: 5
+                        failureThreshold: 3
                       livenessProbe:
                         httpGet:
                           path: /healthz
                           port: http
-                        initialDelaySeconds: 10
+                        periodSeconds: 20
+                        timeoutSeconds: 10
+                        failureThreshold: 6
                       resources:
                         requests:
                           cpu: 50m
