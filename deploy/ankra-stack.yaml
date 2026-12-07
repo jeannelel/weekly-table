@@ -33,10 +33,31 @@ spec:
               resources:
                 requests:
                   storage: 1Gi
+        # The Gmail address and app password for "Forgot your password?" emails. Both live in
+        # Ankra's vault: only their vault stand-ins are here, sealed with SOPS on delivery.
+        - name: weekly-table-mail
+          parents:
+            - kind: manifest
+              name: weekly-table-namespace
+          encrypted_paths:
+            - SMTP_USER
+            - SMTP_PASS
+          manifest: |
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: weekly-table-mail
+              namespace: weekly-table
+            type: Opaque
+            stringData:
+              SMTP_USER: ${SECRET_SLOT:a7dfff48-b2b2-42bd-9e4a-77761f4882b5}
+              SMTP_PASS: ${SECRET_SLOT:658f8d09-01bf-451d-a506-6600794f8f40}
         - name: weekly-table-app
           parents:
             - kind: manifest
               name: weekly-table-storage
+            - kind: manifest
+              name: weekly-table-mail
           manifest: |
             apiVersion: apps/v1
             kind: Deployment
@@ -63,7 +84,7 @@ spec:
                     fsGroup: 1000
                   containers:
                     - name: weekly-table
-                      image: ghcr.io/jeannelel/weekly-table:sha-7d52585
+                      image: ghcr.io/jeannelel/weekly-table:sha-4611078
                       ports:
                         - name: http
                           containerPort: 8080
@@ -76,6 +97,17 @@ spec:
                         # the private repo jeannelel/weekly-table-backups).
                         - name: BACKUP_TOKEN_SHA256
                           value: XydwmXmyV2sRNk4rvKnDOL85udENoBxsEahLjjtq7Nw
+                        # "Forgot your password?" emails go out through the app's own Gmail.
+                        - name: SMTP_HOST
+                          value: smtp.gmail.com
+                        - name: SMTP_PORT
+                          value: "465"
+                        - name: PUBLIC_URL
+                          value: https://weeklytable.os2xcx7sfc.80g6ytsqgo.ankra.cc
+                      envFrom:
+                        - secretRef:
+                            name: weekly-table-mail
+                            optional: true
                       volumeMounts:
                         - name: data
                           mountPath: /data
