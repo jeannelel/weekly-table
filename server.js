@@ -101,17 +101,24 @@ const sha256 = (v) => crypto.createHash("sha256").update(v).digest("base64url");
 function parseKids(v) {
   try { const a = JSON.parse(v || "[]"); return Array.isArray(a) ? a.filter((k) => k && safeId(k.id) && k.name).map((k) => ({ id: k.id, name: String(k.name) })) : []; } catch { return []; }
 }
-const userOut = (row) => row ? { id: row.id, email: isDemoId(row.id) ? DEMO_EMAIL : row.email, name: row.name, kids: parseKids(row.kids), ...(isDemoId(row.id) ? { demo: true } : {}) } : null;
+// A signed-in person: their own id, plus the family they plan with (fid). The week, the recipe box,
+// the kids and their ratings belong to the family.
+const userOut = (r) => r ? {
+  id: r.id, fid: r.family_id || r.id, email: isDemoId(r.id) ? DEMO_EMAIL : r.email, name: r.name, kids: parseKids(r.fkids),
+  family: { name: r.fname || "", owner: r.owner_id === r.id }, ...(isDemoId(r.id) ? { demo: true } : {}),
+} : null;
+const getUser = (id) => userOut(db.prepare(`SELECT u.id, u.email, u.name, u.family_id, f.name AS fname, f.kids AS fkids, f.owner_id
+  FROM users u LEFT JOIN families f ON f.id = u.family_id WHERE u.id = ?`).get(id));
 function currentUser(req) {
   const auth = req.headers.authorization || "";
   if (/^bearer\s+/i.test(auth)) {
-    const row = db.prepare("SELECT t.id AS token_id, u.id, u.email, u.name, u.kids FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?").get(sha256(auth.replace(/^bearer\s+/i, "").trim()));
-    if (row) { db.prepare("UPDATE api_tokens SET last_used = ? WHERE id = ?").run(Date.now(), row.token_id); return userOut(row); }
+    const row = db.prepare("SELECT id, user_id FROM api_tokens WHERE token_hash = ?").get(sha256(auth.replace(/^bearer\s+/i, "").trim()));
+    if (row) { db.prepare("UPDATE api_tokens SET last_used = ? WHERE id = ?").run(Date.now(), row.id); return getUser(row.user_id); }
     return null;
   }
   const t = parseCookies(req)[COOKIE]; if (!t) return null;
-  const row = db.prepare("SELECT u.id, u.email, u.name, u.kids FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?").get(t, Date.now());
-  return userOut(row);
+  const row = db.prepare("SELECT user_id FROM sessions WHERE token = ? AND expires_at > ?").get(t, Date.now());
+  return row ? getUser(row.user_id) : null;
 }
 // The same dish key is computed in the browser (index.html): the recipe id for a link, else the tidied name.
 const normTitle = (t) => String(t || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120);
@@ -125,6 +132,97 @@ function tooManyTries(key) {
   const recent = a.filter((t) => now - t < 15 * 60e3);
   recent.push(now); attempts.set(key, recent);
   return recent.length > 10;
+}
+
+// ---------- families ----------
+// Everyone belongs to one family. Data rows keep their old column name, user_id, but hold the family id.
+// Families made when this arrived use the account's own id, so no existing data had to move.
+db.exec(`CREATE TABLE IF NOT EXISTS families (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', kids TEXT NOT NULL DEFAULT '[]',
+  owner_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)`);
+try { db.exec("ALTER TABLE users ADD COLUMN family_id TEXT NOT NULL DEFAULT ''"); } catch {}
+for (const t of ["meals", "recipes"]) try { db.exec(`ALTER TABLE ${t} ADD COLUMN added_by TEXT NOT NULL DEFAULT ''`); } catch {}
+// Invite links: anyone with one can join the family once, within a week.
+db.exec(`CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, family_id TEXT NOT NULL,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`);
+// The shopping list's ticks, shared by the family, so whoever shops sees what is already in the trolley.
+db.exec("CREATE TABLE IF NOT EXISTS shop_ticks (family_id TEXT NOT NULL, week TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY (family_id, week, item))");
+function familyNameFor(name) { const first = String(name || "").trim().split(/\s+/)[0]; return first ? `${first}'s family` : "My family"; }
+for (const u of db.prepare("SELECT id, name, kids, created_at FROM users WHERE family_id = ''").all()) {
+  db.prepare("INSERT OR IGNORE INTO families (id, name, kids, owner_id, created_at) VALUES (?, ?, ?, ?, ?)").run(u.id, familyNameFor(u.name), u.kids || "[]", u.id, u.created_at);
+  db.prepare("UPDATE users SET family_id = ? WHERE id = ?").run(u.id, u.id);
+}
+function newFamily(ownerId, ownerName, kids = "[]") {
+  const id = "f" + newId(11);
+  db.prepare("INSERT INTO families (id, name, kids, owner_id, created_at) VALUES (?, ?, ?, ?, ?)").run(id, familyNameFor(ownerName), kids, ownerId, Date.now());
+  return id;
+}
+const familyRow = (fid) => db.prepare("SELECT * FROM families WHERE id = ?").get(fid);
+const membersOf = (fid) => db.prepare("SELECT id, name, email, created_at FROM users WHERE family_id = ? ORDER BY created_at").all(fid);
+// Someone leaves a family: if they owned it, the longest-standing other member takes over. Returns who is left.
+function leaveFamily(userId, fid) {
+  const others = membersOf(fid).filter((m) => m.id !== userId);
+  if (others.length) db.prepare("UPDATE families SET owner_id = ? WHERE id = ? AND owner_id = ?").run(others[0].id, fid, userId);
+  return others.length;
+}
+// Bring everything from one family into another (someone on their own joins a family): recipes, meals,
+// ratings and shopping ticks. Kids are matched by name; a child the family doesn't have yet is added.
+function mergeFamily(from, to) {
+  const fromKids = parseKids(familyRow(from)?.kids), toKids = parseKids(familyRow(to)?.kids), kidMap = {};
+  for (const k of fromKids) {
+    const same = toKids.find((x) => x.name.trim().toLowerCase() === k.name.trim().toLowerCase());
+    if (same) { kidMap[k.id] = same.id; continue; }
+    const nk = toKids.some((x) => x.id === k.id) ? { id: "k" + newId(6), name: k.name } : k;
+    toKids.push(nk); kidMap[k.id] = nk.id;
+  }
+  kidMap._ = fromKids.length ? "_" : (toKids[0]?.id || "_");
+  db.prepare("UPDATE families SET kids = ? WHERE id = ?").run(JSON.stringify(toKids), to);
+  for (const t of ["recipes", "meals"]) {
+    db.prepare(`UPDATE OR IGNORE ${t} SET user_id = ? WHERE user_id = ?`).run(to, from);
+    db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(from); // the same recipe was already in the family's box
+  }
+  for (const r of db.prepare("SELECT * FROM ratings WHERE user_id = ?").all(from)) {
+    db.prepare("INSERT OR IGNORE INTO ratings (user_id, dish_key, kid_id, rating, title, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(to, r.dish_key, kidMap[r.kid_id] || r.kid_id, r.rating, r.title, r.updated_at);
+  }
+  db.prepare("DELETE FROM ratings WHERE user_id = ?").run(from);
+  db.prepare("UPDATE OR IGNORE shop_ticks SET family_id = ? WHERE family_id = ?").run(to, from);
+  for (const t of ["shop_ticks", "invites"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(from);
+  db.prepare("DELETE FROM families WHERE id = ?").run(from);
+}
+function moveImages(from, to) {
+  const a = path.join(IMG_DIR, from), b = path.join(IMG_DIR, to);
+  try {
+    if (!fs.existsSync(a)) return;
+    const wanted = new Set(db.prepare("SELECT image_file FROM recipes WHERE user_id = ? AND image_file != ''").all(to).map((r) => r.image_file));
+    fs.mkdirSync(b, { recursive: true });
+    for (const f of fs.readdirSync(a)) if (wanted.has(f) && !fs.existsSync(path.join(b, f))) fs.renameSync(path.join(a, f), path.join(b, f));
+    fs.rmSync(a, { recursive: true, force: true });
+  } catch (e) { console.error("moving pictures", e); }
+}
+// Move a person into another family. If they were on their own, everything they had comes along.
+function moveToFamily(u, toFid) {
+  const fromFid = u.fid;
+  let alone = false;
+  db.exec("BEGIN");
+  try {
+    alone = !leaveFamily(u.id, fromFid);
+    if (alone) mergeFamily(fromFid, toFid);
+    db.prepare("UPDATE users SET family_id = ? WHERE id = ?").run(toFid, u.id);
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  if (alone) moveImages(fromFid, toFid);
+}
+// Delete a whole family and everything in it (its last member deleted their account).
+function deleteFamilyData(fid) {
+  for (const t of ["meals", "recipes", "ratings"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(fid);
+  for (const t of ["shop_ticks", "invites"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(fid);
+  db.prepare("DELETE FROM families WHERE id = ?").run(fid);
+  try { fs.rmSync(path.join(IMG_DIR, fid), { recursive: true, force: true }); } catch {}
+}
+function makeLoginLink(userId) {
+  const token = newId(24);
+  db.prepare("INSERT INTO login_links (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha256(token), userId, Date.now() + 24 * 3600e3);
+  return token;
 }
 
 // ---------- reading a recipe page ----------
@@ -272,9 +370,13 @@ async function api(req, res, url, user) {
     if (password.length < 6) return json(res, 400, { error: "Choose a password with at least 6 characters." });
     if (db.prepare("SELECT 1 FROM users WHERE email = ?").get(email)) return json(res, 409, { error: "There's already an account with that email. Sign in instead." });
     const id = newId(12);
-    db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(id, email, name, hashPassword(password), Date.now());
+    db.exec("BEGIN");
+    try {
+      db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at, family_id) VALUES (?, ?, ?, ?, ?, ?)").run(id, email, name, hashPassword(password), Date.now(), newFamily(id, name));
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
     setSession(res, id);
-    return json(res, 200, { user: { id, email, name, kids: [] } });
+    return json(res, 200, { user: getUser(id) });
   }
   if (p === "/api/login" && m === "POST") {
     const b = await readBody(req);
@@ -284,13 +386,13 @@ async function api(req, res, url, user) {
       if (tooManyTries("demo:" + clientIp(req))) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
       const id = createDemoCopy(b.today);
       setSession(res, id, DEMO_HOURS / 24);
-      return json(res, 200, { user: userOut(db.prepare("SELECT id, email, name, kids FROM users WHERE id = ?").get(id)) });
+      return json(res, 200, { user: getUser(id) });
     }
     if (tooManyTries(email)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
-    const u = db.prepare("SELECT id, email, name, kids, pass_hash FROM users WHERE email = ?").get(email);
+    const u = db.prepare("SELECT id, pass_hash FROM users WHERE email = ?").get(email);
     if (!u || !verifyPassword(password, u.pass_hash)) return json(res, 401, { error: "Email or password is wrong. Try again." });
     setSession(res, u.id);
-    return json(res, 200, { user: userOut(u) });
+    return json(res, 200, { user: getUser(u.id) });
   }
   if (p === "/api/link-login" && m === "POST") {
     const b = await readBody(req);
@@ -298,11 +400,11 @@ async function api(req, res, url, user) {
     const h = sha256(String(b.token || "")), now = Date.now();
     const link = db.prepare("SELECT user_id, expires_at FROM login_links WHERE token_hash = ?").get(h);
     db.prepare("DELETE FROM login_links WHERE token_hash = ? OR expires_at < ?").run(h, now);
-    const u = link && link.expires_at > now ? db.prepare("SELECT id, email, name, kids FROM users WHERE id = ?").get(link.user_id) : null;
+    const u = link && link.expires_at > now ? getUser(link.user_id) : null;
     if (!u) return json(res, 400, { error: "This sign-in link has already been used or is too old. Ask for a new one." });
     const token = setSession(res, u.id);
     db.prepare("UPDATE sessions SET reset_until = ? WHERE token = ?").run(now + 30 * 60e3, token);
-    return json(res, 200, { user: userOut(u), choosePassword: true });
+    return json(res, 200, { user: u, choosePassword: true });
   }
   if (p === "/api/password" && m === "POST") {
     if (!need()) return;
@@ -330,8 +432,9 @@ async function api(req, res, url, user) {
     if (!need()) return;
     const week = url.searchParams.get("week") || "";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(week)) return json(res, 400, { error: "Bad week." });
-    const rows = db.prepare("SELECT * FROM meals WHERE user_id = ? AND week = ?").all(user.id, week);
-    return json(res, 200, { meals: rows.map(mealOut) });
+    const rows = db.prepare("SELECT * FROM meals WHERE user_id = ? AND week = ?").all(user.fid, week);
+    const names = Object.fromEntries(membersOf(user.fid).map((u) => [u.id, u.name || u.email.split("@")[0]]));
+    return json(res, 200, { meals: rows.map((r) => ({ ...mealOut(r), addedBy: names[r.added_by] || "" })) });
   }
   let mm;
   if ((mm = /^\/api\/meals\/([^/]+)$/.exec(p))) {
@@ -343,41 +446,46 @@ async function api(req, res, url, user) {
       const dayIndex = Math.min(6, Math.max(0, Number(b.dayIndex) || 0));
       const week = /^\d{4}-\d{2}-\d{2}$/.test(b.week) ? b.week : null; if (!week) return json(res, 400, { error: "Bad week." });
       const slot = ["breakfast", "lunch", "dinner", "snack"].includes(b.slot) ? b.slot : "dinner";
-      db.prepare(`INSERT INTO meals (user_id, id, title, url, site, week, day_index, slot, notes, cooked, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      db.prepare(`INSERT INTO meals (user_id, id, title, url, site, week, day_index, slot, notes, cooked, created_at, added_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, url=excluded.url, site=excluded.site, week=excluded.week,
         day_index=excluded.day_index, slot=excluded.slot, notes=excluded.notes, cooked=excluded.cooked`)
-        .run(user.id, id, title, clean(b.url, 2000), clean(b.site, 200), week, dayIndex, slot, clean(b.notes, 4000), b.cooked ? 1 : 0, Number(b.createdAt) || Date.now());
+        .run(user.fid, id, title, clean(b.url, 2000), clean(b.site, 200), week, dayIndex, slot, clean(b.notes, 4000), b.cooked ? 1 : 0, Number(b.createdAt) || Date.now(), user.id);
       return json(res, 200, { ok: true });
     }
     if (m === "PATCH") {
       const b = await readBody(req);
-      if ("cooked" in b) db.prepare("UPDATE meals SET cooked = ? WHERE user_id = ? AND id = ?").run(b.cooked ? 1 : 0, user.id, id);
-      if ("dayIndex" in b) db.prepare("UPDATE meals SET day_index = ? WHERE user_id = ? AND id = ?").run(Math.min(6, Math.max(0, Number(b.dayIndex) || 0)), user.id, id);
-      if ("slot" in b && SLOTS.includes(b.slot)) db.prepare("UPDATE meals SET slot = ? WHERE user_id = ? AND id = ?").run(b.slot, user.id, id);
+      if ("cooked" in b) db.prepare("UPDATE meals SET cooked = ? WHERE user_id = ? AND id = ?").run(b.cooked ? 1 : 0, user.fid, id);
+      if ("dayIndex" in b) db.prepare("UPDATE meals SET day_index = ? WHERE user_id = ? AND id = ?").run(Math.min(6, Math.max(0, Number(b.dayIndex) || 0)), user.fid, id);
+      if ("slot" in b && SLOTS.includes(b.slot)) db.prepare("UPDATE meals SET slot = ? WHERE user_id = ? AND id = ?").run(b.slot, user.fid, id);
       return json(res, 200, { ok: true });
     }
-    if (m === "DELETE") { db.prepare("DELETE FROM meals WHERE user_id = ? AND id = ?").run(user.id, id); return json(res, 200, { ok: true }); }
+    if (m === "DELETE") { db.prepare("DELETE FROM meals WHERE user_id = ? AND id = ?").run(user.fid, id); return json(res, 200, { ok: true }); }
   }
 
   if (p === "/api/family" && m === "PUT") {
     if (!need()) return;
     const b = await readBody(req);
+    if ("name" in b) {
+      const name = clean(b.name, 60).trim(); if (!name) return json(res, 400, { error: "Give your family a name." });
+      db.prepare("UPDATE families SET name = ? WHERE id = ?").run(name, user.fid);
+      if (!("kids" in b)) return json(res, 200, { name });
+    }
     const seen = new Set();
     const kids = (Array.isArray(b.kids) ? b.kids : []).slice(0, 12)
       .map((k) => ({ id: safeId(k && k.id) && k.id !== "_" ? k.id : "k" + newId(6), name: clean(k && k.name, 40).trim() }))
       .filter((k) => k.name && !seen.has(k.id) && seen.add(k.id));
     const before = user.kids;
-    db.prepare("UPDATE users SET kids = ? WHERE id = ?").run(JSON.stringify(kids), user.id);
+    db.prepare("UPDATE families SET kids = ? WHERE id = ?").run(JSON.stringify(kids), user.fid);
     // Ratings made for "the kids" before any names were added carry over to the first child.
-    if (!before.length && kids.length) db.prepare("UPDATE OR IGNORE ratings SET kid_id = ? WHERE user_id = ? AND kid_id = '_'").run(kids[0].id, user.id);
+    if (!before.length && kids.length) db.prepare("UPDATE OR IGNORE ratings SET kid_id = ? WHERE user_id = ? AND kid_id = '_'").run(kids[0].id, user.fid);
     const keep = new Set(kids.map((k) => k.id));
-    for (const k of before) if (!keep.has(k.id)) db.prepare("DELETE FROM ratings WHERE user_id = ? AND kid_id = ?").run(user.id, k.id);
+    for (const k of before) if (!keep.has(k.id)) db.prepare("DELETE FROM ratings WHERE user_id = ? AND kid_id = ?").run(user.fid, k.id);
     return json(res, 200, { kids });
   }
   if (p === "/api/ratings" && m === "GET") {
     if (!need()) return;
-    const rows = db.prepare("SELECT dish_key, kid_id, rating, updated_at FROM ratings WHERE user_id = ?").all(user.id);
+    const rows = db.prepare("SELECT dish_key, kid_id, rating, updated_at FROM ratings WHERE user_id = ?").all(user.fid);
     return json(res, 200, { ratings: rows.map((r) => ({ dishKey: r.dish_key, kidId: r.kid_id, rating: r.rating, updatedAt: r.updated_at })) });
   }
   if (p === "/api/ratings" && m === "PUT") {
@@ -386,19 +494,20 @@ async function api(req, res, url, user) {
     const key = clean(b.dishKey, 200).trim(); if (!key) return json(res, 400, { error: "Which dish?" });
     const kidId = String(b.kidId || "");
     if (!(kidId === "_" && !user.kids.length) && !user.kids.some((k) => k.id === kidId)) return json(res, 400, { error: "That child isn't in your family list." });
-    if (b.rating === null || b.rating === undefined) db.prepare("DELETE FROM ratings WHERE user_id = ? AND dish_key = ? AND kid_id = ?").run(user.id, key, kidId);
+    if (b.rating === null || b.rating === undefined) db.prepare("DELETE FROM ratings WHERE user_id = ? AND dish_key = ? AND kid_id = ?").run(user.fid, key, kidId);
     else {
       const rating = Number(b.rating); if (![1, 0, -1].includes(rating)) return json(res, 400, { error: "Bad rating." });
       db.prepare(`INSERT INTO ratings (user_id, dish_key, kid_id, rating, title, updated_at) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, dish_key, kid_id) DO UPDATE SET rating = excluded.rating, title = excluded.title, updated_at = excluded.updated_at`)
-        .run(user.id, key, kidId, rating, clean(b.title, 200), Date.now());
+        .run(user.fid, key, kidId, rating, clean(b.title, 200), Date.now());
     }
     return json(res, 200, { ok: true });
   }
 
   if (p === "/api/recipes" && m === "GET") {
     if (!need()) return;
-    return json(res, 200, { recipes: db.prepare("SELECT * FROM recipes WHERE user_id = ?").all(user.id).map(recipeOut) });
+    const names = Object.fromEntries(membersOf(user.fid).map((u) => [u.id, u.name || u.email.split("@")[0]]));
+    return json(res, 200, { recipes: db.prepare("SELECT * FROM recipes WHERE user_id = ?").all(user.fid).map((r) => ({ ...recipeOut(r), addedBy: names[r.added_by] || "" })) });
   }
   if ((mm = /^\/api\/recipes\/([^/]+)$/.exec(p))) {
     if (!need()) return;
@@ -406,21 +515,21 @@ async function api(req, res, url, user) {
     if (m === "PUT") {
       const b = await readBody(req);
       const title = clean(b.title, 200).trim(); if (!title) return json(res, 400, { error: "Give the recipe a name." });
-      const prev = db.prepare("SELECT image_url, image_file FROM recipes WHERE user_id = ? AND id = ?").get(user.id, id) || { image_url: "", image_file: "" };
+      const prev = db.prepare("SELECT image_url, image_file FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id) || { image_url: "", image_file: "" };
       const imageUrl = /^https?:\/\//.test(b.imageUrl || "") ? clean(b.imageUrl, 2000) : prev.image_url;
       let imageFile = prev.image_file;
-      if (imageUrl && (imageUrl !== prev.image_url || !imageFile)) imageFile = (await saveImage(user.id, id, imageUrl)) || imageFile;
-      const prevShared = db.prepare("SELECT shared FROM recipes WHERE user_id = ? AND id = ?").get(user.id, id);
+      if (imageUrl && (imageUrl !== prev.image_url || !imageFile)) imageFile = (await saveImage(user.fid, id, imageUrl)) || imageFile;
+      const prevShared = db.prepare("SELECT shared FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id);
       const shared = "shared" in b ? (b.shared ? 1 : 0) : (prevShared ? prevShared.shared : 1);
-      db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared, added_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, url=excluded.url, site=excluded.site, notes=excluded.notes,
         copy_text=excluded.copy_text, last_planned=excluded.last_planned, times_planned=excluded.times_planned, image_url=excluded.image_url, image_file=excluded.image_file, shared=excluded.shared`)
-        .run(user.id, id, title, clean(b.url, 2000), clean(b.site, 200), clean(b.notes, 4000), clean(b.copyText, 60000),
-          Number(b.addedAt) || Date.now(), Number(b.lastPlanned) || 0, Number(b.timesPlanned) || 0, imageUrl, imageFile, shared);
+        .run(user.fid, id, title, clean(b.url, 2000), clean(b.site, 200), clean(b.notes, 4000), clean(b.copyText, 60000),
+          Number(b.addedAt) || Date.now(), Number(b.lastPlanned) || 0, Number(b.timesPlanned) || 0, imageUrl, imageFile, shared, user.id);
       return json(res, 200, { ok: true, hasImage: !!imageFile });
     }
-    if (m === "DELETE") { db.prepare("DELETE FROM recipes WHERE user_id = ? AND id = ?").run(user.id, id); removeImage(user.id, id); return json(res, 200, { ok: true }); }
+    if (m === "DELETE") { db.prepare("DELETE FROM recipes WHERE user_id = ? AND id = ?").run(user.fid, id); removeImage(user.fid, id); return json(res, 200, { ok: true }); }
   }
   if (p === "/api/tokens" && m === "GET") {
     if (!need()) return;
@@ -441,14 +550,14 @@ async function api(req, res, url, user) {
   if (p === "/api/recipes/share-all" && m === "POST") {
     if (!need()) return;
     const b = await readBody(req);
-    db.prepare("UPDATE recipes SET shared = ? WHERE user_id = ?").run(b.shared ? 1 : 0, user.id);
+    db.prepare("UPDATE recipes SET shared = ? WHERE user_id = ?").run(b.shared ? 1 : 0, user.fid);
     return json(res, 200, { ok: true });
   }
   if (p === "/api/shared" && m === "GET") {
     if (!need()) return;
-    const rows = db.prepare(`SELECT r.*, u.name AS owner_name, u.email AS owner_email FROM recipes r JOIN users u ON u.id = r.user_id
+    const rows = db.prepare(`SELECT r.*, f.name AS owner_name FROM recipes r LEFT JOIN families f ON f.id = r.user_id
       WHERE r.shared = 1 AND ${sharedScope(user)} ORDER BY r.added_at DESC LIMIT 500`).all();
-    return json(res, 200, { recipes: rows.map((r) => ({ ...recipeOut(r), ownerId: r.user_id, ownerName: r.owner_name || r.owner_email.split("@")[0], mine: r.user_id === user.id })) });
+    return json(res, 200, { recipes: rows.map((r) => ({ ...recipeOut(r), ownerId: r.user_id, ownerName: r.owner_name || "Another family", mine: r.user_id === user.fid })) });
   }
   if ((mm = /^\/api\/shared\/([^/]+)\/([^/]+)\/(image|copy)$/.exec(p))) {
     if (!need()) return;
@@ -463,29 +572,199 @@ async function api(req, res, url, user) {
     }
     if (mm[3] === "copy" && m === "POST") {
       // Copy the recipe, text and picture included, into the current user's own box.
-      const mine = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.id, id);
+      const mine = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id);
       let imageFile = mine?.image_file || "";
       const src = imagePath(ownerId, row.image_file);
       if (src && !imageFile) {
         if (src.startsWith(DEMO_IMG_DIR)) imageFile = row.image_file; // demo pictures are shared from the app itself, no copy needed
-        else try { const dir = path.join(IMG_DIR, user.id); fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(src, path.join(dir, row.image_file)); imageFile = row.image_file; } catch {}
+        else try { const dir = path.join(IMG_DIR, user.fid); fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(src, path.join(dir, row.image_file)); imageFile = row.image_file; } catch {}
       }
-      db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared, added_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         ON CONFLICT(user_id, id) DO UPDATE SET copy_text = CASE WHEN excluded.copy_text != '' THEN excluded.copy_text ELSE recipes.copy_text END,
         image_url = CASE WHEN recipes.image_file = '' THEN excluded.image_url ELSE recipes.image_url END, image_file = CASE WHEN recipes.image_file = '' THEN excluded.image_file ELSE recipes.image_file END`)
-        .run(user.id, id, row.title, row.url, row.site, "", row.copy_text, Date.now(), 0, 0, row.image_url, imageFile);
-      return json(res, 200, { recipe: recipeOut(db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.id, id)) });
+        .run(user.fid, id, row.title, row.url, row.site, "", row.copy_text, Date.now(), 0, 0, row.image_url, imageFile, user.id);
+      return json(res, 200, { recipe: recipeOut(db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id)) });
     }
   }
   if ((mm = /^\/api\/recipes\/([^/]+)\/image$/.exec(p)) && m === "GET") {
     if (!need()) return;
     const id = safeId(mm[1]); if (!id) return json(res, 400, { error: "Bad id." });
-    const row = db.prepare("SELECT image_file FROM recipes WHERE user_id = ? AND id = ?").get(user.id, id);
-    const full = row ? imagePath(user.id, row.image_file) : "";
+    const row = db.prepare("SELECT image_file FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id);
+    const full = row ? imagePath(user.fid, row.image_file) : "";
     if (!full) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { "Content-Type": MIME["." + path.extname(full).slice(1)] || "image/jpeg", "Cache-Control": "private, max-age=86400" });
     return fs.createReadStream(full).pipe(res);
+  }
+
+  // ---------- family: members, invites, joining ----------
+  if (p === "/api/family" && m === "GET") {
+    if (!need()) return;
+    const fam = familyRow(user.fid) || {};
+    const now = Date.now();
+    db.prepare("DELETE FROM invites WHERE expires_at < ?").run(now);
+    const members = membersOf(user.fid).map((u) => ({ id: u.id, name: u.name || u.email.split("@")[0], email: isDemoId(u.id) ? DEMO_EMAIL : u.email, you: u.id === user.id, owner: u.id === fam.owner_id, since: u.created_at }));
+    const invites = db.prepare("SELECT i.id, i.created_at, i.expires_at, u.name FROM invites i LEFT JOIN users u ON u.id = i.created_by WHERE i.family_id = ? ORDER BY i.created_at DESC").all(user.fid)
+      .map((i) => ({ id: i.id, createdAt: i.created_at, expiresAt: i.expires_at, by: i.name || "" }));
+    return json(res, 200, { name: fam.name || "", owner: fam.owner_id === user.id, kids: user.kids, members, invites });
+  }
+  if (p === "/api/invites" && m === "POST") {
+    if (!need()) return;
+    if (user.demo) return json(res, 400, { error: "Invites aren't available in the demo." });
+    const now = Date.now();
+    db.prepare("DELETE FROM invites WHERE expires_at < ?").run(now);
+    if (db.prepare("SELECT count(*) AS n FROM invites WHERE family_id = ?").get(user.fid).n >= 10) return json(res, 400, { error: "You have 10 open invites. Remove one first." });
+    const token = newId(18), id = newId(8);
+    db.prepare("INSERT INTO invites (id, token_hash, family_id, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, sha256(token), user.fid, user.id, now, now + 7 * 864e5);
+    return json(res, 200, { id, token, expiresAt: now + 7 * 864e5 });
+  }
+  if ((mm = /^\/api\/invites\/([^/]+)$/.exec(p)) && m === "DELETE") {
+    if (!need()) return;
+    db.prepare("DELETE FROM invites WHERE id = ? AND family_id = ?").run(safeId(mm[1]) || "", user.fid);
+    return json(res, 200, { ok: true });
+  }
+  const findInvite = (token) => {
+    const row = db.prepare("SELECT * FROM invites WHERE token_hash = ?").get(sha256(String(token || "")));
+    return row && row.expires_at > Date.now() ? row : null;
+  };
+  const INVITE_GONE = "This invite has expired or was already used. Ask for a new one.";
+  if (p === "/api/join-info" && m === "POST") {
+    // Anyone holding an invite may see which family it is for, so the page can say so before they sign in.
+    const b = await readBody(req);
+    if (tooManyTries("join:" + clientIp(req))) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const inv = findInvite(b.token);
+    if (!inv) return json(res, 404, { error: INVITE_GONE });
+    const fam = familyRow(inv.family_id), by = db.prepare("SELECT name FROM users WHERE id = ?").get(inv.created_by);
+    return json(res, 200, { family: fam?.name || "a family", by: by?.name || "", members: membersOf(inv.family_id).length, already: !!user && user.fid === inv.family_id });
+  }
+  if (p === "/api/join" && m === "POST") {
+    if (!need()) return;
+    if (user.demo) return json(res, 400, { error: "The demo can't join a family. Create your own account first." });
+    const b = await readBody(req);
+    if (tooManyTries("join:" + clientIp(req))) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const inv = findInvite(b.token);
+    if (!inv) return json(res, 404, { error: INVITE_GONE });
+    if (inv.family_id !== user.fid) {
+      db.prepare("DELETE FROM invites WHERE id = ?").run(inv.id);
+      moveToFamily(user, inv.family_id);
+    }
+    return json(res, 200, { user: getUser(user.id) });
+  }
+  if (p === "/api/family/leave" && m === "POST") {
+    if (!need()) return;
+    if (user.demo) return json(res, 400, { error: "Not in the demo." });
+    if (membersOf(user.fid).length < 2) return json(res, 400, { error: "You're the only one in this family." });
+    db.exec("BEGIN");
+    try {
+      leaveFamily(user.id, user.fid);
+      db.prepare("UPDATE users SET family_id = ? WHERE id = ?").run(newFamily(user.id, user.name), user.id);
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+    return json(res, 200, { user: getUser(user.id) });
+  }
+  if ((mm = /^\/api\/family\/members\/([^/]+)(\/signin-link)?$/.exec(p))) {
+    if (!need()) return;
+    if (user.demo) return json(res, 400, { error: "Not in the demo." });
+    const target = db.prepare("SELECT id, name, family_id FROM users WHERE id = ?").get(safeId(mm[1]) || "");
+    if (!target || target.family_id !== user.fid || target.id === user.id) return json(res, 404, { error: "That person isn't in your family." });
+    if (mm[2] && m === "POST") {
+      // No email here, so the person who looks after the family helps others back in: a one-time link that signs them in
+      // and asks for a new password. Only they can, so nobody else in the family can take over someone's account.
+      if (!user.family.owner) return json(res, 403, { error: "Only the person who looks after the family can make sign-in links." });
+      return json(res, 200, { token: makeLoginLink(target.id) });
+    }
+    if (!mm[2] && m === "DELETE") {
+      if (!user.family.owner) return json(res, 403, { error: "Only the person who looks after the family can remove someone." });
+      // They keep their account and start again with a family of their own; the family keeps its week and recipes.
+      db.prepare("UPDATE users SET family_id = ? WHERE id = ?").run(newFamily(target.id, target.name), target.id);
+      return json(res, 200, { ok: true });
+    }
+  }
+
+  // ---------- shopping list ticks (shared by the family) ----------
+  if (p === "/api/shop") {
+    if (!need()) return;
+    if (m === "GET" || m === "DELETE") {
+      const week = url.searchParams.get("week") || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(week)) return json(res, 400, { error: "Bad week." });
+      if (m === "DELETE") { db.prepare("DELETE FROM shop_ticks WHERE family_id = ? AND week = ?").run(user.fid, week); return json(res, 200, { ok: true }); }
+      return json(res, 200, { items: db.prepare("SELECT item FROM shop_ticks WHERE family_id = ? AND week = ?").all(user.fid, week).map((r) => r.item) });
+    }
+    if (m === "PUT") {
+      const b = await readBody(req);
+      const week = /^\d{4}-\d{2}-\d{2}$/.test(b.week) ? b.week : null, item = clean(b.item, 300);
+      if (!week || !item) return json(res, 400, { error: "Bad item." });
+      if (b.on) db.prepare("INSERT OR IGNORE INTO shop_ticks (family_id, week, item) VALUES (?, ?, ?)").run(user.fid, week, item);
+      else db.prepare("DELETE FROM shop_ticks WHERE family_id = ? AND week = ? AND item = ?").run(user.fid, week, item);
+      return json(res, 200, { ok: true });
+    }
+  }
+
+  // ---------- your account ----------
+  if (p === "/api/account" && m === "PUT") {
+    if (!need()) return;
+    const b = await readBody(req);
+    if ("name" in b) {
+      const name = clean(b.name, 80).trim(); if (!name) return json(res, 400, { error: "Your name can't be empty." });
+      db.prepare("UPDATE users SET name = ? WHERE id = ?").run(name, user.id);
+    }
+    if ("email" in b) {
+      const email = clean(b.email, 200).trim().toLowerCase();
+      const cur = db.prepare("SELECT email, pass_hash FROM users WHERE id = ?").get(user.id);
+      if (email !== cur.email) {
+        if (user.demo) return json(res, 400, { error: "The demo's email can't be changed." });
+        if (!isEmail(email)) return json(res, 400, { error: "That email address doesn't look right." });
+        if (email === DEMO_EMAIL || db.prepare("SELECT 1 FROM users WHERE email = ? AND id != ?").get(email, user.id)) return json(res, 409, { error: "Another account already uses that email." });
+        if (tooManyTries("pw:" + user.id)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+        if (!verifyPassword(String(b.current || ""), cur.pass_hash)) return json(res, 400, { error: "To change your email, type your current password." });
+        db.prepare("UPDATE users SET email = ? WHERE id = ?").run(email, user.id);
+      }
+    }
+    return json(res, 200, { user: getUser(user.id) });
+  }
+  if (p === "/api/account/signout-others" && m === "POST") {
+    if (!need()) return;
+    const t = parseCookies(req)[COOKIE] || "";
+    const n = db.prepare("DELETE FROM sessions WHERE user_id = ? AND token != ?").run(user.id, t).changes;
+    return json(res, 200, { signedOut: n });
+  }
+  if (p === "/api/account/devices" && m === "GET") {
+    if (!need()) return;
+    return json(res, 200, { others: db.prepare("SELECT count(*) AS n FROM sessions WHERE user_id = ? AND token != ? AND expires_at > ?").get(user.id, parseCookies(req)[COOKIE] || "", Date.now()).n });
+  }
+  if (p === "/api/export" && m === "GET") {
+    // Everything the family has, as one file to keep.
+    if (!need()) return;
+    const fam = familyRow(user.fid) || {};
+    const kidName = Object.fromEntries(user.kids.map((k) => [k.id, k.name]));
+    const data = {
+      exportedAt: new Date().toISOString(), family: fam.name || "", kids: user.kids.map((k) => k.name),
+      members: membersOf(user.fid).map((u) => u.name || u.email.split("@")[0]),
+      recipes: db.prepare("SELECT * FROM recipes WHERE user_id = ? ORDER BY title").all(user.fid).map((r) => ({ title: r.title, link: r.url || undefined, notes: r.notes || undefined, recipe: r.copy_text || undefined, added: new Date(r.added_at).toISOString().slice(0, 10), timesPlanned: r.times_planned, sharedWithEveryone: !!r.shared })),
+      meals: db.prepare("SELECT * FROM meals WHERE user_id = ? ORDER BY week, day_index").all(user.fid).map((r) => ({ date: isoOf(addDays(new Date(r.week + "T12:00:00"), r.day_index)), meal: r.slot, dish: r.title, link: r.url || undefined, notes: r.notes || undefined, cooked: !!r.cooked })),
+      ratings: db.prepare("SELECT * FROM ratings WHERE user_id = ? ORDER BY title").all(user.fid).map((r) => ({ dish: r.title, child: kidName[r.kid_id] || (r.kid_id === "_" ? "the kids" : "someone no longer listed"), verdict: { 1: "loves it", 0: "it's OK", "-1": "not a fan" }[r.rating] })),
+    };
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="weekly-table-${isoOf(new Date())}.json"`, "Cache-Control": "no-store" });
+    return res.end(JSON.stringify(data, null, 2));
+  }
+  if (p === "/api/account" && m === "DELETE") {
+    if (!need()) return;
+    if (user.demo) { clearSession(req, res); dropUser(user.id); return json(res, 200, { ok: true }); }
+    const b = await readBody(req);
+    if (tooManyTries("pw:" + user.id)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const row = db.prepare("SELECT pass_hash FROM users WHERE id = ?").get(user.id);
+    if (!verifyPassword(String(b.current || ""), row.pass_hash)) return json(res, 400, { error: "That password isn't right." });
+    db.exec("BEGIN");
+    try {
+      const others = leaveFamily(user.id, user.fid);
+      if (!others) deleteFamilyData(user.fid);
+      for (const t of ["sessions", "api_tokens", "login_links"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
+      db.prepare("DELETE FROM invites WHERE created_by = ?").run(user.id);
+      db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+    res.setHeader("Set-Cookie", `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
+    return json(res, 200, { ok: true });
   }
 
   if (p === "/api/fetch-recipe" && m === "POST") {
@@ -558,7 +837,7 @@ function resolveDay(day, weekStart) {
 }
 const siteOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 function recipeIdOf(url) { let h = 5381; const s = url.trim().toLowerCase(); for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return "r" + h.toString(16) + s.length.toString(16); }
-async function upsertRecipeFromUrl(userId, { url, title, notes, shared, planned }) {
+async function upsertRecipeFromUrl(userId, { url, title, notes, shared, planned, addedBy = "" }) {
   const id = recipeIdOf(url);
   const prev = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(userId, id);
   let read = null;
@@ -568,13 +847,13 @@ async function upsertRecipeFromUrl(userId, { url, title, notes, shared, planned 
   const imageUrl = prev?.image_url || read?.image || "";
   let imageFile = prev?.image_file || "";
   if (imageUrl && !imageFile) imageFile = await saveImage(userId, id, imageUrl);
-  db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared, added_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, notes=excluded.notes, copy_text=excluded.copy_text, last_planned=excluded.last_planned,
     times_planned=excluded.times_planned, image_url=excluded.image_url, image_file=excluded.image_file, shared=excluded.shared`)
     .run(userId, id, finalTitle, url, siteOf(url), notes ?? prev?.notes ?? "", copyText, prev?.added_at || Date.now(),
       planned ? Date.now() : (prev?.last_planned || 0), (prev?.times_planned || 0) + (planned ? 1 : 0), imageUrl, imageFile,
-      shared === undefined ? (prev ? prev.shared : 1) : (shared ? 1 : 0));
+      shared === undefined ? (prev ? prev.shared : 1) : (shared ? 1 : 0), prev?.added_by || addedBy);
   return { id, title: finalTitle, copied: !!copyText, picture: !!imageFile };
 }
 const mealLine = (r, extra = "") => `- [${r.id}] ${DAYS[r.day_index][0].toUpperCase() + DAYS[r.day_index].slice(1)} ${r.slot}: ${r.title}${r.cooked ? " (cooked)" : ""}${r.url ? ` <${r.url}>` : ""}${r.notes ? ` — ${r.notes}` : ""}${extra}`;
@@ -614,7 +893,7 @@ const MCP_TOOLS = [
   { name: "read_recipe_page", description: "Read a recipe web page and return its ingredients and method without saving anything.", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" } } } },
 ];
 async function mcpTool(user, name, a = {}) {
-  const uid = user.id;
+  const uid = user.fid;
   switch (name) {
     case "get_week": {
       const ws = resolveWeek(a.week);
@@ -630,11 +909,11 @@ async function mcpTool(user, name, a = {}) {
       if (url && !/^https?:\/\//i.test(url)) throw new Error("The link must start with http:// or https://");
       const { weekStart, dayIndex } = resolveDay(a.day, resolveWeek(a.week));
       let title = (a.title || "").trim(), saved = null;
-      if (url) { saved = await upsertRecipeFromUrl(uid, { url, title, planned: true }); title = saved.title; }
+      if (url) { saved = await upsertRecipeFromUrl(uid, { url, title, planned: true, addedBy: user.id }); title = saved.title; }
       if (!title) throw new Error("Give the meal a name.");
       const id = "m" + Date.now().toString(36) + crypto.randomBytes(3).toString("hex");
-      db.prepare("INSERT INTO meals (user_id, id, title, url, site, week, day_index, slot, notes, cooked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)")
-        .run(uid, id, title, url, siteOf(url), isoOf(weekStart), dayIndex, ["breakfast", "lunch", "dinner", "snack"].includes(a.slot) ? a.slot : "dinner", clean(a.notes, 4000), Date.now());
+      db.prepare("INSERT INTO meals (user_id, id, title, url, site, week, day_index, slot, notes, cooked, created_at, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)")
+        .run(uid, id, title, url, siteOf(url), isoOf(weekStart), dayIndex, ["breakfast", "lunch", "dinner", "snack"].includes(a.slot) ? a.slot : "dinner", clean(a.notes, 4000), Date.now(), user.id);
       return `Planned "${title}" for ${DAYS[dayIndex]} ${isoOf(addDays(weekStart, dayIndex))} (${a.slot || "dinner"}). Meal id ${id}.` + (saved ? ` Recipe box: ${saved.copied ? "ingredients and method saved" : "couldn't read the page, no copy saved"}${saved.picture ? ", picture saved" : ""} (recipe id ${saved.id}).` : "");
     }
     case "update_meal": {
@@ -656,7 +935,7 @@ async function mcpTool(user, name, a = {}) {
       const mine = db.prepare("SELECT * FROM recipes WHERE user_id = ? ORDER BY last_planned DESC, added_at DESC").all(uid).filter(match).slice(0, limit);
       let out = mine.length ? `Your recipe box:\n${mine.map((r) => `- [${r.id}] ${r.title}${r.site ? ` (${r.site})` : ""}${r.copy_text ? "" : " [no saved text]"}${r.shared ? "" : " [private]"}${ratingText(uid, user.kids, dishKeyOf(r.url, r.title))}`).join("\n")}` : "Your recipe box: no matches.";
       if (a.include_shared !== false) {
-        const others = db.prepare(`SELECT r.*, u.name AS owner_name FROM recipes r JOIN users u ON u.id = r.user_id WHERE r.shared = 1 AND r.user_id != ? AND ${sharedScope(user)} ORDER BY r.added_at DESC`).all(uid).filter(match).slice(0, limit);
+        const others = db.prepare(`SELECT r.*, f.name AS owner_name FROM recipes r LEFT JOIN families f ON f.id = r.user_id WHERE r.shared = 1 AND r.user_id != ? AND ${sharedScope(user)} ORDER BY r.added_at DESC`).all(uid).filter(match).slice(0, limit);
         out += others.length ? `\n\nShared by other members:\n${others.map((r) => `- [${r.id}, owner ${r.user_id}] ${r.title}${r.site ? ` (${r.site})` : ""} — shared by ${r.owner_name || "a member"}${ratingText(uid, user.kids, dishKeyOf(r.url, r.title))}`).join("\n")}` : "\n\nShared by other members: no matches.";
       }
       return out;
@@ -670,7 +949,7 @@ async function mcpTool(user, name, a = {}) {
     }
     case "save_recipe": {
       const url = String(a.url || "").trim(); if (!/^https?:\/\//i.test(url)) throw new Error("The link must start with http:// or https://");
-      const saved = await upsertRecipeFromUrl(uid, { url, title: a.title, notes: a.notes, shared: a.shared });
+      const saved = await upsertRecipeFromUrl(uid, { url, title: a.title, notes: a.notes, shared: a.shared, addedBy: user.id });
       return `Saved "${saved.title}" to the recipe box (id ${saved.id}). ${saved.copied ? "Ingredients and method saved" : "Couldn't read the page automatically, no text saved"}${saved.picture ? ", picture saved" : ""}.`;
     }
     case "rate_dish": {
@@ -712,7 +991,7 @@ async function mcp(req, res, user) {
   if (msg.id === undefined) { res.writeHead(202); return res.end(); } // notifications
   switch (msg.method) {
     case "initialize": return reply(msg.id, { protocolVersion: msg.params?.protocolVersion || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "the-weekly-table", version: "1.0.0" },
-      instructions: `The Weekly Table is ${user.name || user.email}'s weekly meal planner. Weeks run Monday to Sunday. Use get_week to see the plan, plan_meal to add a dish to a day (pass the recipe link when there is one so the recipe gets saved with its ingredients), and search_recipes/get_recipe to read saved recipes.${user.kids.length ? ` The kids are ${user.kids.map((k) => k.name).join(", ")}.` : ""} Dishes carry the kids' ratings (loves it / it's OK / not a fan): when planning family meals, lean on the kids' favourites and avoid dishes a child is not a fan of unless asked. Use rate_dish to record how a meal went.` });
+      instructions: `The Weekly Table is the weekly meal planner for ${user.family.name || "this family"}, shared by everyone in it; you are acting for ${user.name || user.email}. Weeks run Monday to Sunday. Use get_week to see the plan, plan_meal to add a dish to a day (pass the recipe link when there is one so the recipe gets saved with its ingredients), and search_recipes/get_recipe to read saved recipes.${user.kids.length ? ` The kids are ${user.kids.map((k) => k.name).join(", ")}.` : ""} Dishes carry the kids' ratings (loves it / it's OK / not a fan): when planning family meals, lean on the kids' favourites and avoid dishes a child is not a fan of unless asked. Use rate_dish to record how a meal went.` });
     case "ping": return reply(msg.id, {});
     case "tools/list": return reply(msg.id, { tools: MCP_TOOLS });
     case "tools/call": {
@@ -748,7 +1027,9 @@ function imagePath(userId, file) {
   return "";
 }
 function dropUser(id) {
-  for (const t of ["meals", "recipes", "ratings", "api_tokens", "sessions"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+  for (const t of ["meals", "recipes", "ratings", "api_tokens", "sessions", "login_links"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+  for (const t of ["shop_ticks", "invites"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(id);
+  db.prepare("DELETE FROM families WHERE id = ?").run(id);
   db.prepare("DELETE FROM users WHERE id = ?").run(id);
   try { fs.rmSync(path.join(IMG_DIR, id), { recursive: true, force: true }); } catch {}
 }
@@ -766,7 +1047,8 @@ function createDemoCopy(todayIso) {
   db.exec("BEGIN");
   try {
     for (const o of old) dropUser(o.id);
-    db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at, kids) VALUES (?, ?, ?, '!', ?, ?)").run(id, `${id}@demo.invalid`, DEMO.name, now, JSON.stringify(DEMO.kids));
+    db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at, kids, family_id) VALUES (?, ?, ?, '!', ?, '[]', ?)").run(id, `${id}@demo.invalid`, DEMO.name, now, id);
+    db.prepare("INSERT INTO families (id, name, kids, owner_id, created_at) VALUES (?, ?, ?, ?, ?)").run(id, "The demo family", JSON.stringify(DEMO.kids), id, now);
     const byKey = Object.fromEntries(DEMO.family.map((r) => [r.key, r]));
     const lastPlanned = {};
     const addMeal = db.prepare("INSERT INTO meals (user_id, id, title, url, site, week, day_index, slot, notes, cooked, created_at) VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)");
@@ -795,7 +1077,8 @@ function seedDemoFriends() {
   // The pretend friends are rebuilt on every start, so edits to demo/content.js show up after a deploy.
   const now = Date.now();
   for (const f of DEMO.friends) {
-    db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at) VALUES (?, ?, ?, '!', ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name").run(f.id, `${f.id}@demo.invalid`, f.name, now);
+    db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at, family_id) VALUES (?, ?, ?, '!', ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, family_id = excluded.family_id").run(f.id, `${f.id}@demo.invalid`, f.name, now, f.id);
+    db.prepare("INSERT INTO families (id, name, kids, owner_id, created_at) VALUES (?, ?, '[]', ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name").run(f.id, familyNameFor(f.name), f.id, now);
     db.prepare("DELETE FROM recipes WHERE user_id = ?").run(f.id);
     for (const r of f.recipes) insertDemoRecipe.run(f.id, "d-" + r.key, r.title, "", r.text, now - (r.added || 10) * 864e5, 0, 0, r.image, 1);
   }
@@ -837,8 +1120,9 @@ function buildBackup() {
   try {
     db.exec(`VACUUM INTO '${tmp}'`);
     const copy = new DatabaseSync(tmp);
-    copy.exec("DELETE FROM sessions;");
+    copy.exec("DELETE FROM sessions; DELETE FROM login_links; DELETE FROM invites;");
     for (const t of ["meals", "recipes", "ratings", "api_tokens"]) copy.exec(`DELETE FROM ${t} WHERE ${DEMO_ROWS("user_id")}`);
+    copy.exec(`DELETE FROM shop_ticks WHERE ${DEMO_ROWS("family_id")}; DELETE FROM families WHERE ${DEMO_ROWS("id")};`);
     copy.exec(`DELETE FROM users WHERE ${DEMO_ROWS("id")}; VACUUM;`);
     copy.close();
     const now = Date.now();

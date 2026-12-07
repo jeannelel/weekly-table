@@ -36,6 +36,7 @@
       </ul>
     </div>
     <div class="authcard">
+      <p class="joinnote" id="joinNote" hidden></p>
       <h2 id="authTitle">Welcome back</h2>
       <p id="authIntro">Sign in to see your week and your recipe box on any device.</p>
       <form id="authForm" novalidate>
@@ -55,6 +56,7 @@
         <button class="btn primary lg block" type="submit" id="authSubmit">Sign in</button>
       </form>
       <p class="switchrow" id="switchRow"></p>
+      <p class="hint center" id="forgotHint">Forgot your password? Ask the person who looks after your family to make you a sign-in link from Family &amp; settings.</p>
     </div>
   </div>
 </section>
@@ -170,6 +172,14 @@
         </div>
       </div>
       <div class="famwrap">
+        <section class="card" id="famCard" aria-labelledby="famHead">
+          <h2 id="famHead"><span data-icon="users"></span><span id="famName">Your family</span><button type="button" class="iconbtn ghost sm" id="famRename" aria-label="Rename your family" title="Rename"><span data-icon="edit"></span></button></h2>
+          <p id="famIntro">Everyone in your family shares one week, one recipe box, one shopping list and the kids' ratings. Changes show up for everyone straight away.</p>
+          <div class="members" id="famMembers"></div>
+          <div class="invites" id="famInvites" hidden></div>
+          <div class="btnrow" id="famActs"><button type="button" class="btn sm primary" id="inviteBtn"><span data-icon="plus"></span>Invite someone</button></div>
+          <p class="hint" id="famFoot"></p>
+        </section>
         <section class="card" aria-labelledby="kidsHead">
           <h2 id="kidsHead"><span class="tf"><span data-face="1"></span></span>Your kids</h2>
           <p>Add each child's name to remember which meals they love. Without names, you rate for all the kids together.</p>
@@ -188,9 +198,12 @@
           <div class="newkey"><input class="input" id="keyName" value="Claude Code" maxlength="40" aria-label="Name for the new key"><button type="button" class="btn sm" id="newKeyBtn">Create a key</button></div>
         </section>
         <section class="card" aria-labelledby="accHead">
-          <h2 id="accHead">Account</h2>
+          <h2 id="accHead">Your account</h2>
           <p class="who" id="setWho"></p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm" id="pwBtn">Change password</button><button type="button" class="btn sm danger" id="signOutBtn"><span data-icon="logout"></span>Sign out</button></div>
+          <div class="btnrow" id="accEdit"><button type="button" class="btn sm" id="nameBtn">Change name</button><button type="button" class="btn sm" id="emailBtn">Change email</button><button type="button" class="btn sm" id="pwBtn">Change password</button></div>
+          <p class="hint" id="devLine" hidden></p>
+          <div class="btnrow"><button type="button" class="btn sm" id="exportBtn"><span data-icon="download"></span>Download your data</button><button type="button" class="btn sm" id="tellBtn"><span data-icon="share"></span>Tell a friend</button><button type="button" class="btn sm danger" id="signOutBtn"><span data-icon="logout"></span>Sign out</button></div>
+          <p class="hint" id="delLine"><button type="button" class="linkbtn" id="deleteBtn">Delete my account</button></p>
         </section>
       </div>
     </section>
@@ -376,6 +389,46 @@
         <p class="hint err" id="pwErr" hidden></p>
       </div>
       <div class="pft"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Later</button><button type="submit" class="btn primary" id="pwSave">Save password</button></div>
+    </form>
+  </div>
+</dialog>
+
+<!-- A link to pass on: an invite, or a sign-in link for someone in the family -->
+<dialog class="sheet" id="linkSheet" aria-labelledby="lTitle">
+  <div class="scrim" data-close></div>
+  <div class="panel">
+    <div class="grab"></div>
+    <div class="pscroll">
+      <div class="phd"><h2 id="lTitle"></h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="pbd">
+        <p style="margin:0" id="lText"></p>
+        <div class="codebox" id="lLink"></div>
+        <p class="hint" id="lNote"></p>
+      </div>
+      <div class="pft">
+        <button type="button" class="btn sm" id="lCopy"><span data-icon="copy"></span>Copy link</button>
+        <button type="button" class="btn sm" id="lShare" hidden><span data-icon="share"></span>Share</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn primary" data-close>Done</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- A small form: rename, change email, confirm with a password -->
+<dialog class="sheet" id="formSheet" aria-labelledby="fTitle">
+  <div class="scrim" data-close></div>
+  <div class="panel">
+    <div class="grab"></div>
+    <form class="pscroll" id="fForm" novalidate>
+      <div class="phd"><h2 id="fTitle"></h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="pbd">
+        <p style="margin:0" id="fText"></p>
+        <input type="email" id="fUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none">
+        <div id="fFields" style="display:flex;flex-direction:column;gap:14px"></div>
+        <p class="hint err" id="fErr" hidden></p>
+      </div>
+      <div class="pft"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary" id="fOk">Save</button></div>
     </form>
   </div>
 </dialog>

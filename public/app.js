@@ -76,6 +76,7 @@
     sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
     phone: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
     logout: '<path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M10 8l-4 4 4 4M6 12h10"/>',
+    download: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
     open: '<path d="M4 5.5C6.5 4 9.5 4 12 6c2.5-2 5.5-2 8-.5V19c-2.5-1.5-5.5-1.5-8 .5-2.5-2-5.5-2-8-.5z"/><path d="M12 6v13.5"/>',
   };
@@ -127,8 +128,12 @@
   const hideToast = () => $("#toast").classList.remove("show");
 
   // ---------- talking to the server ----------
+  let writing = 0;
   async function call(method, path, body) {
-    const res = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
+    if (method !== "GET") writing++;
+    let res;
+    try { res = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" }); }
+    finally { if (method !== "GET") setTimeout(() => writing--, 400); }
     let data = {}; try { data = await res.json(); } catch {}
     if (res.status === 401 && user) { user = null; showSignedOut(); }
     if (!res.ok) { const e = new Error(data.error || "Something went wrong. Please try again."); e.status = res.status; throw e; }
@@ -245,7 +250,7 @@
       if (v === "week") renderWeek();
       if (changed) window.scrollTo(0, 0);
     };
-    if (user && view !== v && document.startViewTransition && !reduced.matches) document.startViewTransition(apply);
+    if (user && view !== v && document.startViewTransition && !reduced.matches && document.visibilityState === "visible") document.startViewTransition(apply);
     else apply();
   }
   window.addEventListener("hashchange", route);
@@ -677,9 +682,9 @@
     hero.innerHTML = recipe?.hasImage ? imgTag(imgSrc(recipe), false) : ph(title);
     $(".grab", detail).classList.toggle("onhero", !!recipe?.hasImage);
     let eyebrow;
-    if (meal) eyebrow = `${DAY_NAMES[meal.dayIndex]} ${shortDate(addDays(parseIso(meal.week), meal.dayIndex))} · ${SLOT_LABEL[meal.slot] || "Dinner"}`;
+    if (meal) eyebrow = `${DAY_NAMES[meal.dayIndex]} ${shortDate(addDays(parseIso(meal.week), meal.dayIndex))} · ${SLOT_LABEL[meal.slot] || "Dinner"}${addedByText(meal.addedBy)}`;
     else if (sheetCtx.kind === "shared") eyebrow = `Shared by ${recipe.ownerName}`;
-    else eyebrow = recipe.timesPlanned ? `Recipe box · planned ${recipe.timesPlanned === 1 ? "once" : `${recipe.timesPlanned} times`}` : "Recipe box";
+    else eyebrow = (recipe.timesPlanned ? `Recipe box · planned ${recipe.timesPlanned === 1 ? "once" : `${recipe.timesPlanned} times`}` : "Recipe box") + addedByText(recipe.addedBy);
     $("#dEyebrow").textContent = eyebrow;
     $("#dTitle").textContent = title;
     const site = $("#dSite"); site.hidden = !url;
@@ -1103,11 +1108,28 @@
     const p = parseCopy(text);
     return p.ings.filter((t) => !(/:$/.test(t) && t.length < 60));
   }
-  let shopKey = "", shopGroups = [];
-  const shopTicks = () => loadSet(shopKey);
+  let shopGroups = [];
+  const shopCache = new Map(), shopLoading = new Set();
+  async function loadShop(week) {
+    if (shopLoading.has(week)) return;
+    shopLoading.add(week);
+    try {
+      const set = new Set((await call("GET", `/api/shop?week=${week}`)).items);
+      // Ticks from before the list was shared were kept on this device only: bring them along once.
+      const old = loadSet(`wt-shop:${week}`);
+      if (old.size) {
+        store(`wt-shop:${week}`, undefined);
+        for (const item of old) if (!set.has(item)) { set.add(item); call("PUT", "/api/shop", { week, item, on: true }).catch(() => {}); }
+      }
+      shopCache.set(week, set);
+    } catch (e) { console.error(e); }
+    finally { shopLoading.delete(week); }
+    if (view === "shop" && curIso() === week) renderShop();
+  }
+  const shopTicks = () => shopCache.get(curIso()) || new Set();
   function renderShop(animate = false) {
     if (!user) return;
-    shopKey = `wt-shop:${curIso()}`;
+    if (!shopCache.has(curIso())) loadShop(curIso());
     $("#shopLabel").textContent = isThisWeek() ? "Shopping list · this week" : "Shopping list";
     $("#shopRange").textContent = weekRangeText(weekStart);
     const order = meals.filter((m) => !m.cooked).sort((a, b) => a.dayIndex - b.dayIndex || bySlot(a, b));
@@ -1126,7 +1148,7 @@
     const done = shopGroups.reduce((s, g) => s + g.ings.filter((_, i) => ticks.has(`${g.key}#${i}`)).length, 0);
     $("#shopSub").textContent = loadingWeek ? "" : !meals.length ? "Nothing planned for this week yet."
       : !order.length ? "Every meal this week is already cooked."
-      : `Everything you need for the ${plural(order.length, "meal")} still to cook${cookedCount ? ` (${cookedCount} already cooked, left out)` : ""}.`;
+      : `Everything you need for the ${plural(order.length, "meal")} still to cook${cookedCount ? ` (${cookedCount} already cooked, left out)` : ""}.${together() ? " Ticks show up for the whole family." : ""}`;
     $("#shopBar").hidden = !shopGroups.length;
     $("#shopCount").textContent = `${done} of ${total} ticked off`;
     $("#shopProg").style.width = total ? `${Math.round((done / total) * 100)}%` : "0";
@@ -1144,14 +1166,19 @@
   }
   $("#shopBody").addEventListener("change", (e) => {
     const b = e.target.closest("[data-shop]"); if (!b) return;
-    const t = shopTicks(); b.checked ? t.add(b.dataset.shop) : t.delete(b.dataset.shop);
-    saveSet(shopKey, t); haptic();
+    const week = curIso(), t = shopTicks(); shopCache.set(week, t);
+    b.checked ? t.add(b.dataset.shop) : t.delete(b.dataset.shop);
+    call("PUT", "/api/shop", { week, item: b.dataset.shop, on: b.checked }).catch((ex) => toast(ex.message));
+    haptic();
     b.closest(".tick").classList.toggle("done", b.checked);
     const total = shopGroups.reduce((s, g) => s + g.ings.length, 0);
     $("#shopCount").textContent = `${t.size} of ${total} ticked off`;
     $("#shopProg").style.width = total ? `${Math.round((t.size / total) * 100)}%` : "0";
   });
-  $("#shopUntick").addEventListener("click", () => { store(shopKey, undefined); renderShop(); });
+  $("#shopUntick").addEventListener("click", () => {
+    const week = curIso(); shopCache.set(week, new Set()); renderShop();
+    call("DELETE", `/api/shop?week=${week}`).catch((ex) => toast(ex.message));
+  });
   $("#shopShare").addEventListener("click", async () => {
     const t = shopTicks();
     const text = shopGroups.map((g) => { const left = g.ings.filter((_, i) => !t.has(`${g.key}#${i}`)); return left.length ? `${g.title}\n${left.map((x) => `- ${x}`).join("\n")}` : ""; }).filter(Boolean).join("\n\n");
@@ -1166,12 +1193,174 @@
     if (!user) return;
     kidDraft = kids.map((k) => ({ ...k }));
     renderKidEditor();
-    $("#setWho").innerHTML = user.demo ? `You're trying the <strong>demo</strong>. Change anything you like: this copy is only yours, and it's cleared when you sign out or after a day.`
-      : `Signed in as <strong>${esc(user.name || user.email)}</strong>${user.name ? ` (${esc(user.email)})` : ""}`;
-    $("#pwBtn").hidden = !!user.demo;
+    renderFamCard(); loadFamily();
+    renderAccount(); loadDevices();
     renderInstall();
     loadKeys();
   }
+
+  // ---------- your family: members, invites ----------
+  let fam = null; // { name, owner, kids, members: [{ id, name, email, you, owner }], invites }
+  const whenShort = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const together = () => (fam?.members.length || 1) > 1;
+  const myName = () => user?.name || user?.email.split("@")[0] || "";
+  const addedByText = (name) => (together() && name ? ` · added by ${name === myName() ? "you" : name}` : "");
+  async function loadFamily() {
+    if (!user) return;
+    try {
+      fam = await call("GET", "/api/family");
+      if (user) user.family = { ...user.family, name: fam.name, owner: fam.owner };
+      // Someone else in the family may have changed the kids.
+      if (JSON.stringify(fam.kids) !== JSON.stringify(kids)) {
+        kids = fam.kids; user.kids = kids;
+        if (!$("#kidList").contains(document.activeElement)) { kidDraft = kids.map((k) => ({ ...k })); renderKidEditor(); }
+        loadRatings();
+      }
+    } catch (e) { console.error(e); }
+    if (view === "family") renderFamCard();
+  }
+  function renderFamCard() {
+    if (!user) return;
+    const f = fam || { name: user.family?.name || "", owner: true, members: [{ id: user.id, name: myName(), email: user.email, you: true, owner: true }], invites: [] };
+    $("#famName").textContent = f.name || "Your family";
+    $("#famRename").hidden = !!user.demo;
+    $("#famMembers").innerHTML = f.members.map((m) => `<div class="member">
+        <span class="kav" style="--h:${hueOf(m.id)}" aria-hidden="true">${esc(initial(m.name))}</span>
+        <span class="mtext"><b>${esc(m.name)}${m.you ? " (you)" : ""}</b><small>${m.owner && f.members.length > 1 ? "Looks after the family · " : ""}${esc(m.email)}</small></span>
+        ${m.you || user.demo || !f.owner ? "" : `<span class="macts"><button type="button" class="btn sm ghost" data-mlink="${esc(m.id)}">Sign-in link</button><button type="button" class="iconbtn ghost sm" data-mrm="${esc(m.id)}" aria-label="Remove ${esc(m.name)} from the family" title="Remove from the family">${icon("trash")}</button></span>`}
+      </div>`).join("");
+    const inv = f.invites || [];
+    $("#famInvites").hidden = !inv.length;
+    $("#famInvites").innerHTML = inv.length ? `<p class="colhead">Invites not used yet</p>` + inv.map((i) => `<div class="keyrow"><span class="meta">Made by <strong>${esc(i.by || "someone")}</strong> on ${whenShort(i.createdAt)} · works until ${whenShort(i.expiresAt)}</span><button type="button" class="iconbtn ghost" data-invrm="${esc(i.id)}" aria-label="Cancel this invite" title="Cancel this invite">${icon("trash")}</button></div>`).join("") : "";
+    $("#famActs").hidden = !!user.demo;
+    const others = f.members.length > 1;
+    $("#famFoot").innerHTML = user.demo ? "In your own account, invite the people you cook with here, so you all plan the same week."
+      : others ? `Moving out, or set up by mistake? <button type="button" class="linkbtn" id="leaveBtn">Leave ${esc(f.name || "this family")}</button>`
+      : "Invite your partner, a grandparent or the babysitter: they see the week, and can plan, cook and rate too.";
+  }
+  function showLink({ title, text, note, link, shareText }) {
+    $("#lTitle").textContent = title; $("#lText").textContent = text; $("#lNote").textContent = note; $("#lLink").textContent = link;
+    $("#lCopy").onclick = () => navigator.clipboard.writeText(link).then(() => toast("Link copied"), () => toast("Couldn't copy. Select the link and copy it."));
+    $("#lShare").hidden = !navigator.share;
+    $("#lShare").onclick = () => navigator.share({ title, text: shareText, url: link }).catch(() => {});
+    openSheet($("#linkSheet"));
+  }
+  $("#inviteBtn").addEventListener("click", async () => {
+    const b = $("#inviteBtn"); b.disabled = true;
+    try {
+      const d = await call("POST", "/api/invites");
+      const name = fam?.name || "our family";
+      showLink({
+        title: `Invite someone to ${fam?.name || "your family"}`,
+        text: "Send this link to the person you'd like to add. When they open it, they create an account (or sign in) and join your family straight away.",
+        note: `It works once, until ${whenShort(d.expiresAt)}. Lost it? Cancel it below and make a new one.`,
+        link: `${location.origin}/#join=${d.token}`,
+        shareText: `Join ${name} on The Weekly Table, so we plan our meals together.`,
+      });
+      loadFamily();
+    } catch (e) { toast(e.message); }
+    finally { b.disabled = false; }
+  });
+  $("#famCard").addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-mlink],[data-mrm],[data-invrm],#leaveBtn,#famRename"); if (!t) return;
+    const ds = t.dataset, m = fam?.members.find((x) => x.id === (ds.mlink || ds.mrm));
+    try {
+      if (t.id === "famRename") {
+        return formSheet({ title: "Rename your family", fields: [{ label: "Family name", value: fam?.name || "", max: 60 }],
+          async submit([name]) { const d = await call("PUT", "/api/family", { name }); fam.name = d.name; user.family.name = d.name; renderFamCard(); toast("Saved"); } });
+      }
+      if (ds.mlink && m) {
+        const d = await call("POST", `/api/family/members/${encodeURIComponent(m.id)}/signin-link`);
+        return showLink({
+          title: `A sign-in link for ${m.name}`,
+          text: `If ${m.name} can't get in, send them this. It signs them in and asks them to choose a new password.`,
+          note: `It works once, within a day. Only send it to ${m.name}: anyone with the link can sign in as them.`,
+          link: `${location.origin}/#signin=${d.token}`,
+          shareText: "Here's a link to get back into The Weekly Table.",
+        });
+      }
+      if (ds.mrm && m) {
+        if (!(await confirmSheet(`Remove ${m.name}?`, `${m.name} keeps their account but starts again with an empty week. Everything planned and saved here stays with ${fam.name || "the family"}.`))) return;
+        await call("DELETE", `/api/family/members/${encodeURIComponent(m.id)}`);
+        toast(`${m.name} was removed`); return loadFamily();
+      }
+      if (ds.invrm) { await call("DELETE", `/api/invites/${encodeURIComponent(ds.invrm)}`); toast("Invite cancelled"); return loadFamily(); }
+      if (t.id === "leaveBtn") {
+        if (!(await confirmSheet(`Leave ${fam?.name || "this family"}?`, "You'll start again with an empty week and recipe box of your own. Everything planned and saved here stays with the family.", "Leave"))) return;
+        const d = await call("POST", "/api/family/leave");
+        showSignedIn(d.user); location.hash = "#family"; toast("You've left the family");
+      }
+    } catch (ex) { toast(ex.message); }
+  });
+
+  // A small form in a sheet: rename, change name or email, confirm with a password.
+  function formSheet({ title, text = "", fields, ok = "Save", danger = false, submit }) {
+    const d = $("#formSheet");
+    $("#fTitle").textContent = title; $("#fText").textContent = text; $("#fText").hidden = !text;
+    $("#fUser").value = user?.email || "";
+    $("#fFields").innerHTML = fields.map((f, i) => `<div class="field"><label class="label" for="ff${i}">${esc(f.label)}</label><input class="input" id="ff${i}" type="${f.type || "text"}" value="${esc(f.value || "")}" autocomplete="${f.autocomplete || "off"}"${f.max ? ` maxlength="${f.max}"` : ""}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ""}></div>`).join("");
+    $("#fOk").textContent = ok; $("#fOk").classList.toggle("danger", danger);
+    $("#fErr").hidden = true;
+    $("#fForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const vals = fields.map((_, i) => $(`#ff${i}`).value);
+      $("#fOk").disabled = true; $("#fErr").hidden = true;
+      try { await submit(vals); await closeSheet(d); }
+      catch (ex) { $("#fErr").textContent = ex.message; $("#fErr").hidden = false; }
+      finally { $("#fOk").disabled = false; }
+    };
+    openSheet(d);
+    setTimeout(() => { const i = $("#ff0"); i?.focus(); i?.select?.(); }, 120);
+  }
+
+  // ---------- your account ----------
+  function renderAccount() {
+    $("#setWho").innerHTML = user.demo ? `You're trying the <strong>demo</strong>. Change anything you like: this copy is only yours, and it's cleared when you sign out or after a day.`
+      : `Signed in as <strong>${esc(user.name || user.email)}</strong>${user.name ? ` (${esc(user.email)})` : ""}`;
+    for (const id of ["#accEdit", "#delLine", "#exportBtn"]) $(id).hidden = !!user.demo;
+    $("#meBtn").textContent = initial(user.name || user.email);
+  }
+  async function loadDevices() {
+    const line = $("#devLine");
+    if (!user || user.demo) { line.hidden = true; return; }
+    try {
+      const n = (await call("GET", "/api/account/devices")).others;
+      line.hidden = !n;
+      line.innerHTML = n ? `You're also signed in on ${plural(n, "other device")}. Lost a phone? <button type="button" class="linkbtn" id="signOutOthers">Sign ${n === 1 ? "it" : "them"} out</button>` : "";
+    } catch (e) { console.error(e); }
+  }
+  $("#devLine").addEventListener("click", async (e) => {
+    if (e.target.id !== "signOutOthers") return;
+    try { const d = await call("POST", "/api/account/signout-others"); toast(d.signedOut ? `Signed out of ${plural(d.signedOut, "other device")}` : "No other devices"); loadDevices(); }
+    catch (ex) { toast(ex.message); }
+  });
+  const accountSaved = (u) => { user = { ...user, ...u }; kids = user.kids || kids; renderAccount(); loadFamily(); toast("Saved"); };
+  $("#nameBtn").addEventListener("click", () => formSheet({ title: "Change your name", text: "This is how you show up for the rest of your family.",
+    fields: [{ label: "Your name", value: user.name || "", autocomplete: "name", max: 80 }],
+    async submit([name]) { accountSaved((await call("PUT", "/api/account", { name })).user); } }));
+  $("#emailBtn").addEventListener("click", () => formSheet({ title: "Change your email", text: "You sign in with this email. To keep your account safe, type your password too.",
+    fields: [{ label: "New email", type: "email", value: user.email, autocomplete: "email" }, { label: "Your password", type: "password", autocomplete: "current-password" }],
+    async submit([email, current]) { accountSaved((await call("PUT", "/api/account", { email, current })).user); } }));
+  $("#exportBtn").addEventListener("click", () => {
+    const a = document.createElement("a"); a.href = "/api/export"; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+    toast("Downloading your recipes, meals and ratings");
+  });
+  $("#tellBtn").addEventListener("click", async () => {
+    const text = "We plan our family meals with The Weekly Table: the week, every recipe we love, and what the kids actually eat. It's free.";
+    if (navigator.share) { try { await navigator.share({ title: "The Weekly Table", text, url: location.origin }); } catch {} return; }
+    navigator.clipboard.writeText(`${text} ${location.origin}`).then(() => toast("Copied. Paste it in a message to a friend."), () => toast("Couldn't copy. Try again."));
+  });
+  $("#deleteBtn").addEventListener("click", () => {
+    const others = together();
+    formSheet({
+      title: "Delete your account?",
+      text: others ? `Your account is deleted and you're signed out everywhere. ${fam.name || "Your family"} keeps the week, the recipes and the kids' ratings for everyone else.`
+        : "This deletes your account and everything in it: your week, your recipe box and the kids' ratings. It can't be undone. Download your data first if you'd like a copy.",
+      fields: [{ label: "Type your password to confirm", type: "password", autocomplete: "current-password" }],
+      ok: "Delete my account", danger: true,
+      async submit([current]) { await call("DELETE", "/api/account", { current }); user = null; showSignedOut(); toast("Your account is deleted"); },
+    });
+  });
   function renderKidEditor() {
     $("#kidList").innerHTML = kidDraft.length ? kidDraft.map((k, i) => `<div class="kidedit">
       <span class="kav" style="--h:${hueOf(k.id)}" aria-hidden="true">${esc(initial(k.name))}</span>
@@ -1315,7 +1504,8 @@
     mode = m;
     $("#nameField").hidden = m !== "signup";
     $("#authTitle").textContent = m === "signup" ? "Create your account" : "Welcome back";
-    $("#authIntro").textContent = m === "signup" ? "Free. Your week is private. Recipes are shared with the other members unless you say otherwise." : "Sign in to see your week and your recipe box on any device.";
+    $("#authIntro").textContent = m === "signup" ? "Free. Your week stays within your family. Recipes you save are shared with other families unless you say otherwise." : "Sign in to see your week and your recipe box on any device.";
+    $("#forgotHint").hidden = m === "signup";
     $("#authSubmit").textContent = m === "signup" ? "Create account" : "Sign in";
     $("#switchRow").innerHTML = m === "signup" ? `Already have an account? <button type="button" class="linkbtn" id="toSignIn">Sign in</button>` : `New here? <button type="button" class="linkbtn" id="toSignUp">Create an account</button>`;
     $("#aPass").autocomplete = m === "signup" ? "new-password" : "current-password";
@@ -1330,6 +1520,14 @@
     $("#authSubmit").disabled = true;
     try {
       const d = await call("POST", mode === "signup" ? "/api/signup" : "/api/login", { email, password, name: $("#aName").value.trim(), today: isoDate(new Date()) });
+      // A brand-new account that came from an invite joins that family straight away.
+      const token = pendingJoin();
+      if (token && mode === "signup" && !d.user.demo) {
+        clearJoin();
+        try { const j = await call("POST", "/api/join", { token }); showSignedIn(j.user); toast(`Welcome to ${j.user.family.name || "the family"}`); }
+        catch (ex) { showSignedIn(d.user); toast(ex.message); }
+        return;
+      }
       showSignedIn(d.user);
       if (d.user.demo) setTimeout(() => toast("Welcome to the demo. Try anything: this copy is all yours.", { label: "Got it", run() {} }), 900);
     } catch (ex) { err.textContent = ex.message; err.hidden = false; }
@@ -1341,15 +1539,69 @@
     $("#landing").hidden = true; $("#app").hidden = false;
     $("#meBtn").textContent = initial(u.name || u.email);
     weekStart = mondayOf(new Date()); meals = []; recipes = []; shared = []; ratings = {}; loadingWeek = true; weekCache.clear();
+    fam = null; shopCache.clear(); lastSync = Date.now();
     view = ""; route();
     loadRecipes(); loadWeek(); loadShared(); loadRatings();
+    loadFamily().then(offerJoin);
   }
   function showSignedOut() {
     for (const d of $$("dialog[open]")) d.close();
     document.documentElement.style.overflow = "";
     $("#landing").hidden = false; $("#app").hidden = true;
     $("#aPass").value = ""; setMode("signin");
+    showJoinNote();
   }
+
+  // ---------- joining a family from an invite link (#join=...) ----------
+  const JOIN_KEY = "wt-join";
+  const pendingJoin = () => { try { return sessionStorage.getItem(JOIN_KEY) || ""; } catch { return ""; } };
+  const clearJoin = () => { try { sessionStorage.removeItem(JOIN_KEY); } catch {} };
+  const joinFromLink = /^#join=([A-Za-z0-9_-]{16,})$/.exec(location.hash)?.[1];
+  if (joinFromLink) {
+    try { sessionStorage.setItem(JOIN_KEY, joinFromLink); } catch {}
+    history.replaceState(null, "", location.pathname + "#week");
+  }
+  // Signed out: say who invited them, and start on "create an account".
+  async function showJoinNote() {
+    const token = pendingJoin(), note = $("#joinNote");
+    if (!token) { note.hidden = true; return; }
+    try {
+      const info = await call("POST", "/api/join-info", { token });
+      if (user) return;
+      note.textContent = `${info.by || "Someone"} invited you to join ${info.family}. Create an account, or sign in if you already have one, and you're in.`;
+      note.hidden = false; setMode("signup");
+    } catch (e) { clearJoin(); note.textContent = e.message; note.hidden = false; }
+  }
+  // Signed in: ask first, since joining changes which week they see.
+  async function offerJoin() {
+    const token = pendingJoin(); if (!token || !user) return;
+    clearJoin();
+    let info;
+    try { info = await call("POST", "/api/join-info", { token }); } catch (e) { toast(e.message); return; }
+    if (info.already) { toast(`You're already in ${info.family}`); return; }
+    if (user.demo) { toast("To join a family, sign out of the demo and open the invite again."); return; }
+    const alone = !together();
+    const text = `${info.by ? `${info.by} invited you. ` : ""}You'll share one week, one recipe box, one shopping list and the kids' ratings.`
+      + (alone ? " Your recipes, meals and ratings come with you." : ` You'll leave ${fam?.name || "your current family"}, and what's planned there stays with them.`);
+    if (!(await confirmSheet(`Join ${info.family}?`, text, "Join"))) return;
+    try { const d = await call("POST", "/api/join", { token }); showSignedIn(d.user); toast(`Welcome to ${info.family}`); }
+    catch (e) { toast(e.message); }
+  }
+
+  // ---------- staying in step with the rest of the family ----------
+  let lastSync = 0;
+  function syncNow(force = false) {
+    if (!user || document.visibilityState !== "visible" || writing > 0) return;
+    if (!force && Date.now() - lastSync < 15000) return;
+    if ($$("dialog[open]").length || document.activeElement?.matches?.("input, textarea")) return; // never change things under someone's fingers
+    lastSync = Date.now();
+    loadWeek(); loadRecipes(); loadRatings(); loadFamily();
+    if (view === "shop") loadShop(curIso());
+    if (view === "family") loadDevices();
+  }
+  document.addEventListener("visibilitychange", () => syncNow());
+  window.addEventListener("focus", () => syncNow());
+  setInterval(() => { if (together()) syncNow(true); }, 30000);
 
   hydrate();
   setMode("signin");
@@ -1362,7 +1614,7 @@
       .catch((ex) => { showSignedOut(); $("#authErr").textContent = ex.message; $("#authErr").hidden = false; });
   } else call("GET", "/api/me").then((d) => (d.user ? showSignedIn(d.user) : showSignedOut())).catch(showSignedOut);
   // Opening a sign-in link in a tab that already shows the app only changes the #, so start fresh.
-  window.addEventListener("hashchange", () => { if (/^#signin=/.test(location.hash)) location.reload(); });
+  window.addEventListener("hashchange", () => { if (/^#(signin|join)=/.test(location.hash)) location.reload(); });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
     window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
   }
