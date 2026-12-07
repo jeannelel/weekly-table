@@ -76,6 +76,13 @@ const readBody = (req) => new Promise((resolve, reject) => {
   req.on("end", () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); } catch (e) { reject(e); } });
   req.on("error", reject);
 });
+// A picture sent from the phone: raw bytes, at most 12 MB (the app shrinks photos before sending).
+const readRaw = (req, max = 12_000_000) => new Promise((resolve, reject) => {
+  let size = 0; const chunks = [];
+  req.on("data", (c) => { size += c.length; if (size > max) { reject(Object.assign(new Error("That picture is too big."), { status: 413 })); req.destroy(); } else chunks.push(c); });
+  req.on("end", () => resolve(Buffer.concat(chunks)));
+  req.on("error", reject);
+});
 const parseCookies = (req) => Object.fromEntries((req.headers.cookie || "").split(";").map((c) => c.trim().split("=")).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join("="))]));
 const newId = (n = 16) => crypto.randomBytes(n).toString("base64url");
 const clean = (v, max = 4000) => String(v ?? "").slice(0, max);
@@ -134,11 +141,11 @@ setInterval(() => db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(Da
 
 // Gentle brake on password guessing: per email, 10 tries per 15 minutes.
 const attempts = new Map();
-function tooManyTries(key) {
+function tooManyTries(key, max = 10) {
   const now = Date.now(); const a = attempts.get(key) || [];
   const recent = a.filter((t) => now - t < 15 * 60e3);
   recent.push(now); attempts.set(key, recent);
-  return recent.length > 10;
+  return recent.length > max;
 }
 
 // ---------- families ----------
@@ -327,133 +334,50 @@ function resetEmail(name, link) {
 }
 
 // ---------- reading a recipe page ----------
-const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36";
-async function fetchText(url, opts = {}, ms = 15000) {
-  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
-  try {
-    const res = await fetch(url, { ...opts, signal: ctl.signal, redirect: "follow" });
-    if (!res.ok) return null;
-    return await res.text();
-  } catch { return null; } finally { clearTimeout(t); }
+// The reading itself lives in lib/reader.js (websites) and public/recipe-text.js (text, shared with the browser).
+const RT = require("./public/recipe-text.js");
+const { readRecipe } = require("./lib/reader.js");
+const { fetchImage, checkUrl, imageType } = require("./lib/fetch.js");
+// Pictures: image_url says where a recipe's picture came from. A web address is the website's picture,
+// "own:<time>" is one the family uploaded, "none" means they removed it (so it is not fetched again).
+const webImage = (u) => /^https?:\/\//i.test(u || "");
+function storeImage(userId, recipeId, ext, body) {
+  const dir = path.join(IMG_DIR, userId); fs.mkdirSync(dir, { recursive: true });
+  const file = `${recipeId}.${ext}`;
+  for (const old of fs.readdirSync(dir)) if (old.startsWith(recipeId + ".") && old !== file) fs.unlinkSync(path.join(dir, old));
+  fs.writeFileSync(path.join(dir, file), body);
+  return file;
 }
-const ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", deg: "°", frac12: "½", frac14: "¼", frac34: "¾", ndash: "–", mdash: "—", hellip: "…", eacute: "é", egrave: "è" };
-const decode = (s) => String(s ?? "").replace(/&(#x[0-9a-f]+|#\d+|[a-z0-9]+);/gi, (m, e) => {
-  if (e[0] === "#") { const cp = e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return Number.isFinite(cp) ? String.fromCodePoint(cp) : m; }
-  return ENT[e.toLowerCase()] ?? m;
-});
-const plain = (v) => decode(String(v ?? "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
-function isoDuration(d) {
-  const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/i.exec(d || ""); if (!m) return "";
-  const h = Number(m[1] || 0) * 24 + Number(m[2] || 0), min = Number(m[3] || 0);
-  return [h ? `${h} hr` : "", min ? `${min} min` : ""].filter(Boolean).join(" ");
-}
-function findRecipeNode(node, depth = 0) {
-  if (!node || depth > 6) return null;
-  if (Array.isArray(node)) { for (const n of node) { const r = findRecipeNode(n, depth + 1); if (r) return r; } return null; }
-  if (typeof node !== "object") return null;
-  const type = [].concat(node["@type"] || []);
-  if (type.some((t) => /recipe/i.test(String(t)))) return node;
-  for (const k of ["@graph", "mainEntity", "mainEntityOfPage", "itemListElement", "hasPart"]) { const r = findRecipeNode(node[k], depth + 1); if (r) return r; }
-  return null;
-}
-function stepsOf(ins) {
-  const out = [];
-  const walk = (x) => {
-    if (!x) return;
-    if (typeof x === "string") { x.split(/\n+/).map(plain).filter(Boolean).forEach((t) => out.push(t)); return; }
-    if (Array.isArray(x)) { x.forEach(walk); return; }
-    if (x.itemListElement) { if (x.name) out.push(`## ${plain(x.name)}`); walk(x.itemListElement); return; }
-    if (x.text || x.name) out.push(plain(x.text || x.name));
-  };
-  walk(ins); return out;
-}
-function extractRecipe(html) {
-  const re = /<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-  let m;
-  while ((m = re.exec(html))) {
-    let data; try { data = JSON.parse(m[1].trim()); } catch { continue; }
-    const r = findRecipeNode(data); if (!r) continue;
-    const ingredients = [].concat(r.recipeIngredient || r.ingredients || []).map(plain).filter(Boolean);
-    const steps = stepsOf(r.recipeInstructions);
-    if (!ingredients.length && !steps.length) continue;
-    const meta = [];
-    const yieldv = [].concat(r.recipeYield || [])[0]; if (yieldv) meta.push(`Serves: ${plain(yieldv)}`);
-    const prep = isoDuration(r.prepTime), cook = isoDuration(r.cookTime), total = isoDuration(r.totalTime);
-    if (prep) meta.push(`Prep: ${prep}`); if (cook) meta.push(`Cook: ${cook}`); if (total) meta.push(`Total: ${total}`);
-    let text = "";
-    if (r.description) text += plain(r.description) + "\n\n";
-    if (meta.length) text += meta.join("  ·  ") + "\n\n";
-    if (ingredients.length) text += "INGREDIENTS\n" + ingredients.map((i) => "- " + i).join("\n") + "\n\n";
-    if (steps.length) { let n = 0; text += "METHOD\n" + steps.map((st) => st.startsWith("## ") ? "\n" + st.slice(3).toUpperCase() : `${++n}. ${st}`).join("\n"); }
-    return { title: plain(r.name || ""), text: text.trim(), image: imageOf(r.image) || ogImage(html), ingredients: ingredients.length, steps: steps.filter((x) => !x.startsWith("## ")).length, structured: true };
-  }
-  return null;
-}
-function imageOf(v) {
-  if (!v) return "";
-  if (typeof v === "string") return /^https?:\/\//.test(v) ? v : "";
-  if (Array.isArray(v)) { for (const x of v) { const u = imageOf(x); if (u) return u; } return ""; }
-  if (typeof v === "object") return imageOf(v.url || v.contentUrl || v["@id"]);
-  return "";
-}
-function ogImage(html) {
-  const m = /<meta[^>]+(?:property|name)\s*=\s*["'](?:og:image|twitter:image)(?::secure_url)?["'][^>]*>/i.exec(html || "");
-  if (!m) return "";
-  const c = /content\s*=\s*["']([^"']+)["']/i.exec(m[0]);
-  return c && /^https?:\/\//.test(c[1]) ? decode(c[1]) : "";
-}
-async function saveImage(userId, recipeId, imageUrl) {
+async function saveImage(userId, recipeId, imageUrl, referer) {
   // Keep our own copy of the picture next to the recipe, so it survives the original site.
-  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 12000);
+  if (!webImage(imageUrl)) return "";
   try {
-    const res = await fetch(imageUrl, { headers: { "User-Agent": UA, "Accept": "image/*" }, signal: ctl.signal, redirect: "follow" });
-    if (!res.ok) return "";
-    const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-    const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/avif": "avif" }[type];
-    if (!ext) return "";
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 1000 || buf.length > 6_000_000) return "";
-    const dir = path.join(IMG_DIR, userId); fs.mkdirSync(dir, { recursive: true });
-    const file = `${recipeId}.${ext}`;
-    for (const old of fs.readdirSync(dir)) if (old.startsWith(recipeId + ".") && old !== file) fs.unlinkSync(path.join(dir, old));
-    fs.writeFileSync(path.join(dir, file), buf);
-    return file;
-  } catch { return ""; } finally { clearTimeout(t); }
+    const img = await fetchImage(imageUrl, { referer });
+    return img ? storeImage(userId, recipeId, img.ext, img.body) : "";
+  } catch { return ""; }
 }
 function removeImage(userId, recipeId) {
   const dir = path.join(IMG_DIR, userId);
   try { for (const f of fs.readdirSync(dir)) if (f.startsWith(recipeId + ".")) fs.unlinkSync(path.join(dir, f)); } catch {}
 }
-function tidyPageText(t) {
-  let lines = t.split("\n").map((l) => l.replace(/\s+$/, ""));
-  const isItem = (l) => /^\s*([-*•]|\d+[.)])\s+\S/.test(l);
-  let start = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^\W*ingredients\W*$/i.test(lines[i].replace(/[#*_]/g, "").trim())) continue;
-    const soon = lines.slice(i + 1, i + 6).filter((l) => l.trim());
-    if (soon.length && soon.filter(isItem).length >= 2 && !isItem(lines[i])) { start = i; break; }
-  }
-  // A looser match, but never a menu link ("* Ingredients") and never a long sentence.
-  if (start < 0) start = lines.findIndex((l, i) => !isItem(l) && l.trim().length < 60 && /ingredients/i.test(l) && lines.slice(i + 1, i + 6).some(isItem));
-  if (start < 0) return "";
-  lines = lines.slice(Math.max(0, start - 2));
-  let out = lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").trim();
-  if (out.length > 8000) out = out.slice(0, 8000) + "\n\n[cut short]";
-  return out;
-}
-async function readRecipe(url) {
-  // 1. Fetch the page ourselves, looking like a normal browser.
-  let html = await fetchText(url, { headers: { "User-Agent": UA, "Accept": "text/html,*/*", "Accept-Language": "en" } });
-  if (html && html.length > 800) { const r = extractRecipe(html); if (r) return r; }
-  // 2. A free page-reader service, in case the site refuses direct visits.
-  const viaReader = await fetchText(`https://r.jina.ai/${url}`, { headers: { "X-Return-Format": "html" } }, 20000);
-  if (viaReader && viaReader.length > 800) { const r = extractRecipe(viaReader); if (r) return r; html = html || viaReader; }
-  // 3. Fall back to readable page text.
-  const md = await fetchText(`https://r.jina.ai/${url}`, { headers: { "Accept": "text/plain" } }, 15000);
-  // The reader says so when the page itself is missing (404 and friends): don't save its menus as a recipe.
-  if (md && !/^Warning: Target URL returned error [45]\d\d/m.test(md.slice(0, 1500))) { const t = tidyPageText(md); if (t) return { title: "", text: t, image: ogImage(html), structured: false }; }
-  if (html) { const img = ogImage(html); if (img) return { title: "", text: "", image: img, structured: false }; }
-  return null;
+// What the browser gets back after reading a link (the full parsed recipe stays on the server).
+const readOut = (r) => { const { recipe, ...rest } = r; return rest; };
+// A recipe saved with a link but no text yet (the reading was slow, or the person didn't wait):
+// read it in the background and fill in the text and picture, never overwriting what is there.
+const enriching = new Set();
+function enrichLater(ownerId, id, url) {
+  const key = ownerId + "/" + id;
+  if (!url || enriching.has(key)) return;
+  enriching.add(key);
+  readRecipe(url).then(async (r) => {
+    const row = db.prepare("SELECT copy_text, image_file, image_url, title, url FROM recipes WHERE user_id = ? AND id = ?").get(ownerId, id);
+    if (!row || row.url !== url) return;
+    if (!row.copy_text && r.text) db.prepare("UPDATE recipes SET copy_text = ? WHERE user_id = ? AND id = ? AND copy_text = ''").run(r.text, ownerId, id);
+    if (!row.image_file && r.image && !/^(none|own:)/.test(row.image_url || "")) {
+      const file = await saveImage(ownerId, id, r.image, url);
+      if (file) db.prepare("UPDATE recipes SET image_url = ?, image_file = ? WHERE user_id = ? AND id = ? AND image_file = ''").run(r.image, file, ownerId, id);
+    }
+  }).catch(() => {}).finally(() => enriching.delete(key));
 }
 
 // ---------- API ----------
@@ -634,19 +558,31 @@ async function api(req, res, url, user) {
     if (m === "PUT") {
       const b = await readBody(req);
       const title = clean(b.title, 200).trim(); if (!title) return json(res, 400, { error: "Give the recipe a name." });
-      const prev = db.prepare("SELECT image_url, image_file FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id) || { image_url: "", image_file: "" };
-      const imageUrl = /^https?:\/\//.test(b.imageUrl || "") ? clean(b.imageUrl, 2000) : prev.image_url;
+      const prev = db.prepare("SELECT image_url, image_file, copy_text FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id) || { image_url: "", image_file: "", copy_text: "" };
+      let imageUrl = webImage(b.imageUrl) ? clean(b.imageUrl, 2000) : prev.image_url;
       let imageFile = prev.image_file;
-      if (imageUrl && (imageUrl !== prev.image_url || !imageFile)) imageFile = (await saveImage(user.fid, id, imageUrl)) || imageFile;
+      if (b.noImage) { if (imageFile) removeImage(user.fid, id); imageUrl = "none"; imageFile = ""; }
+      else if (webImage(imageUrl) && (imageUrl !== prev.image_url || !imageFile)) imageFile = (await saveImage(user.fid, id, imageUrl, b.url)) || imageFile;
+      // An empty copy never wipes one the server filled in meanwhile (the page may have been opened before that).
+      const copyText = clean(b.copyText, 60000).trim() || (b.clearCopy ? "" : prev.copy_text || "");
       const prevShared = db.prepare("SELECT shared FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id);
       const shared = "shared" in b ? (b.shared ? 1 : 0) : (prevShared ? prevShared.shared : 1);
       db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared, added_by)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, url=excluded.url, site=excluded.site, notes=excluded.notes,
         copy_text=excluded.copy_text, last_planned=excluded.last_planned, times_planned=excluded.times_planned, image_url=excluded.image_url, image_file=excluded.image_file, shared=excluded.shared`)
-        .run(user.fid, id, title, clean(b.url, 2000), clean(b.site, 200), clean(b.notes, 4000), clean(b.copyText, 60000),
+        .run(user.fid, id, title, clean(b.url, 2000), clean(b.site, 200), clean(b.notes, 4000), copyText,
           Number(b.addedAt) || Date.now(), Number(b.lastPlanned) || 0, Number(b.timesPlanned) || 0, imageUrl, imageFile, shared, user.id);
-      return json(res, 200, { ok: true, hasImage: !!imageFile });
+      const url = clean(b.url, 2000);
+      // A recipe without a link is matched to its meals and the kids' ratings by name: renaming it takes them along.
+      const oldTitle = clean(b.renameFrom, 200).trim();
+      if (!url && oldTitle && normTitle(oldTitle) !== normTitle(title)) {
+        db.prepare("UPDATE meals SET title = ? WHERE user_id = ? AND url = '' AND lower(trim(title)) = lower(trim(?))").run(title, user.fid, oldTitle);
+        db.prepare("UPDATE OR IGNORE ratings SET dish_key = ?, title = ? WHERE user_id = ? AND dish_key = ?").run(dishKeyOf("", title), title, user.fid, dishKeyOf("", oldTitle));
+      }
+      const later = /^https?:\/\//.test(url) && (!copyText || (!imageFile && !/^(none|own:)/.test(imageUrl || "")));
+      if (later) enrichLater(user.fid, id, url);
+      return json(res, 200, { ok: true, hasImage: !!imageFile, reading: later });
     }
     if (m === "DELETE") { db.prepare("DELETE FROM recipes WHERE user_id = ? AND id = ?").run(user.fid, id); removeImage(user.fid, id); return json(res, 200, { ok: true }); }
   }
@@ -705,6 +641,26 @@ async function api(req, res, url, user) {
         .run(user.fid, id, row.title, row.url, row.site, "", row.copy_text, Date.now(), 0, 0, row.image_url, imageFile, user.id);
       return json(res, 200, { recipe: recipeOut(db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id)) });
     }
+  }
+  if ((mm = /^\/api\/recipes\/([^/]+)\/image$/.exec(p)) && (m === "PUT" || m === "DELETE")) {
+    if (!need()) return;
+    const id = safeId(mm[1]); if (!id) return json(res, 400, { error: "Bad id." });
+    const row = db.prepare("SELECT id FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id);
+    if (!row) return json(res, 404, { error: "Save the recipe first." });
+    if (m === "DELETE") {
+      removeImage(user.fid, id);
+      db.prepare("UPDATE recipes SET image_url = 'none', image_file = '' WHERE user_id = ? AND id = ?").run(user.fid, id);
+      return json(res, 200, { ok: true, hasImage: false, imageUrl: "none" });
+    }
+    if (tooManyTries("photo:" + user.id, 60)) return json(res, 429, { error: "That's a lot of photos at once. Wait a few minutes and try again." });
+    let body;
+    try { body = await readRaw(req); } catch (e) { return json(res, e.status || 400, { error: e.status === 413 ? "That picture is too big. Try a smaller one." : "The picture didn't arrive. Try again." }); }
+    const ext = imageType(body);
+    if (!ext || body.length < 200) return json(res, 400, { error: "That file isn't a picture the app can use. Try a JPG or PNG photo." });
+    const file = storeImage(user.fid, id, ext, body);
+    const imageUrl = "own:" + Date.now();
+    db.prepare("UPDATE recipes SET image_url = ?, image_file = ? WHERE user_id = ? AND id = ?").run(imageUrl, file, user.fid, id);
+    return json(res, 200, { ok: true, hasImage: true, imageUrl });
   }
   if ((mm = /^\/api\/recipes\/([^/]+)\/image$/.exec(p)) && m === "GET") {
     if (!need()) return;
@@ -889,10 +845,13 @@ async function api(req, res, url, user) {
   if (p === "/api/fetch-recipe" && m === "POST") {
     if (!need()) return;
     const b = await readBody(req);
-    let target; try { target = new URL(String(b.url || "")); } catch { return json(res, 400, { error: "Bad link." }); }
-    if (!/^https?:$/.test(target.protocol) || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[?::1)/.test(target.hostname)) return json(res, 400, { error: "Bad link." });
-    const r = await readRecipe(target.toString());
-    return json(res, 200, { recipe: r });
+    const link = RT.findUrl(b.url) || String(b.url || "");
+    try { checkUrl(link); } catch (e) { return json(res, 400, { error: e.message }); }
+    if (tooManyTries("read:" + user.id, 80)) return json(res, 429, { error: "That's a lot of links at once. Wait a few minutes and try again." });
+    try {
+      const r = await readRecipe(link, { fresh: !!b.fresh });
+      return json(res, 200, { recipe: r.error ? null : readOut(r), error: r.error || "", url: r.url });
+    } catch (e) { return json(res, e.code === "PRIVATE" || e.code === "BAD_URL" ? 400 : 200, { recipe: null, error: e.message || "Couldn't read this website just now." }); }
   }
 
   json(res, 404, { error: "Not found." });
@@ -956,16 +915,28 @@ function resolveDay(day, weekStart) {
 }
 const siteOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 function recipeIdOf(url) { let h = 5381; const s = url.trim().toLowerCase(); for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return "r" + h.toString(16) + s.length.toString(16); }
-async function upsertRecipeFromUrl(userId, { url, title, notes, shared, planned, addedBy = "" }) {
-  const id = recipeIdOf(url);
-  const prev = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(userId, id);
+// The recipe already in a box under this link, even if it was saved with tracking bits in its link.
+function findRecipeByUrl(userId, url) {
+  const byId = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(userId, recipeIdOf(url));
+  if (byId) return byId;
+  const key = RT.urlKey(url);
+  return db.prepare("SELECT * FROM recipes WHERE user_id = ? AND url != ''").all(userId).find((r) => RT.urlKey(r.url) === key) || null;
+}
+async function upsertRecipeFromUrl(userId, { url, title, notes, shared, planned, text, addedBy = "" }) {
+  url = RT.cleanUrl(url);
+  checkUrl(url);
+  const prev = findRecipeByUrl(userId, url);
+  if (prev) url = prev.url; // keep the link (and so the id and the kids' ratings) it was first saved with
+  const id = prev ? prev.id : recipeIdOf(url);
+  const pasted = text && String(text).trim() ? RT.tidyText(String(text)) : null;
   let read = null;
-  if (!prev || !prev.copy_text || !prev.image_file) read = await readRecipe(url).catch(() => null);
-  const finalTitle = (title || "").trim() || prev?.title || read?.title || url;
-  const copyText = prev?.copy_text || read?.text || "";
+  if (!pasted?.text || !prev?.image_file) read = await readRecipe(url).catch(() => null);
+  if (read?.error) read = null;
+  const finalTitle = (title || "").trim() || prev?.title || read?.title || pasted?.title || url;
+  const copyText = (pasted?.text ? pasted.text : "") || prev?.copy_text || read?.text || "";
   const imageUrl = prev?.image_url || read?.image || "";
   let imageFile = prev?.image_file || "";
-  if (imageUrl && !imageFile) imageFile = await saveImage(userId, id, imageUrl);
+  if (webImage(imageUrl) && !imageFile) imageFile = await saveImage(userId, id, imageUrl, url);
   db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared, added_by)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, id) DO UPDATE SET title=excluded.title, notes=excluded.notes, copy_text=excluded.copy_text, last_planned=excluded.last_planned,
@@ -973,7 +944,19 @@ async function upsertRecipeFromUrl(userId, { url, title, notes, shared, planned,
     .run(userId, id, finalTitle, url, siteOf(url), notes ?? prev?.notes ?? "", copyText, prev?.added_at || Date.now(),
       planned ? Date.now() : (prev?.last_planned || 0), (prev?.times_planned || 0) + (planned ? 1 : 0), imageUrl, imageFile,
       shared === undefined ? (prev ? prev.shared : 1) : (shared ? 1 : 0), prev?.added_by || addedBy);
-  return { id, title: finalTitle, copied: !!copyText, picture: !!imageFile };
+  return { id, url, title: finalTitle, copied: !!copyText, picture: !!imageFile, warning: copyText ? "" : (read?.warning || "") };
+}
+// A recipe without a link, from text (Claude pasting one in).
+function saveRecipeText(userId, { title, text, notes, shared, addedBy = "" }) {
+  const t = RT.tidyText(String(text || ""));
+  const name = (title || "").trim() || t.title;
+  if (!name) throw new Error("Give the recipe a name.");
+  const existing = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND url = '' AND lower(title) = lower(?)").get(userId, name);
+  const id = existing ? existing.id : "n" + newId(9).replace(/[^A-Za-z0-9]/g, "x");
+  db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, shared, added_by) VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, id) DO UPDATE SET copy_text = excluded.copy_text, notes = excluded.notes`)
+    .run(userId, id, name, notes ?? existing?.notes ?? "", t.text, existing?.added_at || Date.now(), shared === undefined ? (existing ? existing.shared : 1) : (shared ? 1 : 0), existing?.added_by || addedBy);
+  return { id, title: name, ingredients: t.ingredients, steps: t.steps };
 }
 const mealLine = (r, extra = "") => `- [${r.id}] ${DAYS[r.day_index][0].toUpperCase() + DAYS[r.day_index].slice(1)} ${r.slot}: ${r.title}${r.cooked ? " (cooked)" : ""}${r.url ? ` <${r.url}>` : ""}${r.notes ? ` — ${r.notes}` : ""}${extra}`;
 const RATING_WORD = { 1: "loves it", 0: "it's OK", "-1": "not a fan" };
@@ -1002,14 +985,14 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", properties: { query: { type: "string", description: "Words to look for in names, sites, notes and ingredients. Empty lists everything." }, include_shared: { type: "boolean", description: "Also search recipes shared by other members (default true)" }, limit: { type: "number" } } } },
   { name: "get_recipe", description: "Read a saved recipe in full: description, timings, ingredients and method.",
     inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" }, owner_id: { type: "string", description: "Only for a recipe shared by another member (from search_recipes)" } } } },
-  { name: "save_recipe", description: "Save a recipe to the recipe box from a link, without planning it. The page is read and a copy of ingredients, method and picture is kept.",
-    inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, title: { type: "string" }, notes: { type: "string" }, shared: { type: "boolean", description: "Share with other members (default true)" } } } },
+  { name: "save_recipe", description: "Save a recipe to the recipe box without planning it. Give a link (the page is read and a copy of ingredients, method and picture is kept), or the recipe text itself (for a recipe from a book, a paid newsletter or a message), or both: text given wins over what the page says.",
+    inputSchema: { type: "object", properties: { url: { type: "string" }, title: { type: "string", description: "Needed when there is no link and the text doesn't start with the name" }, text: { type: "string", description: "The recipe: ingredients and method, in any language and layout. It is tidied into ingredients, method and notes." }, notes: { type: "string" }, shared: { type: "boolean", description: "Share with other members (default true)" } } } },
   { name: "rate_dish", description: "Record whether a child liked a dish: \"loves it\", \"it's ok\" or \"not a fan\" (or \"clear\" to remove the rating). The rating belongs to the dish, so it shows every time the dish is planned again. Point at the dish with a meal id from get_week, or a recipe id from search_recipes.",
     inputSchema: { type: "object", required: ["rating"], properties: {
       meal_id: { type: "string" }, recipe_id: { type: "string" }, owner_id: { type: "string", description: "Only for a recipe shared by another member" },
       kid: { type: "string", description: "The child's name as set up in the planner. Leave out when no names are set up, or when there is only one child." },
       rating: { type: "string", enum: ["loves it", "it's ok", "not a fan", "clear"] } } } },
-  { name: "read_recipe_page", description: "Read a recipe web page and return its ingredients and method without saving anything.", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" } } } },
+  { name: "read_recipe_page", description: "Read a recipe from a link without saving anything: recipe websites, blogs, Substack posts and notes, YouTube descriptions. Returns the name, servings, times, ingredients and method, or says why it couldn't (a paywall, a website that blocks apps, a missing page).", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" } } } },
 ];
 async function mcpTool(user, name, a = {}) {
   const uid = user.fid;
@@ -1029,11 +1012,12 @@ async function mcpTool(user, name, a = {}) {
       const { weekStart, dayIndex } = resolveDay(a.day, resolveWeek(a.week));
       let title = (a.title || "").trim(), saved = null;
       if (url) { saved = await upsertRecipeFromUrl(uid, { url, title, planned: true, addedBy: user.id }); title = saved.title; }
+      const mealUrl = saved ? saved.url : url;
       if (!title) throw new Error("Give the meal a name.");
       const id = "m" + Date.now().toString(36) + crypto.randomBytes(3).toString("hex");
       db.prepare("INSERT INTO meals (user_id, id, title, url, site, week, day_index, slot, notes, cooked, created_at, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)")
-        .run(uid, id, title, url, siteOf(url), isoOf(weekStart), dayIndex, ["breakfast", "lunch", "dinner", "snack"].includes(a.slot) ? a.slot : "dinner", clean(a.notes, 4000), Date.now(), user.id);
-      return `Planned "${title}" for ${DAYS[dayIndex]} ${isoOf(addDays(weekStart, dayIndex))} (${a.slot || "dinner"}). Meal id ${id}.` + (saved ? ` Recipe box: ${saved.copied ? "ingredients and method saved" : "couldn't read the page, no copy saved"}${saved.picture ? ", picture saved" : ""} (recipe id ${saved.id}).` : "");
+        .run(uid, id, title, mealUrl, siteOf(mealUrl), isoOf(weekStart), dayIndex, ["breakfast", "lunch", "dinner", "snack"].includes(a.slot) ? a.slot : "dinner", clean(a.notes, 4000), Date.now(), user.id);
+      return `Planned "${title}" for ${DAYS[dayIndex]} ${isoOf(addDays(weekStart, dayIndex))} (${a.slot || "dinner"}). Meal id ${id}.` + (saved ? ` Recipe box: ${saved.copied ? "ingredients and method saved" : `no copy saved${saved.warning ? ` (${saved.warning})` : ""}`}${saved.picture ? ", picture saved" : ""} (recipe id ${saved.id}).` : "");
     }
     case "update_meal": {
       const row = db.prepare("SELECT * FROM meals WHERE user_id = ? AND id = ?").get(uid, String(a.id || ""));
@@ -1067,9 +1051,15 @@ async function mcpTool(user, name, a = {}) {
       return `# ${r.title}\n${r.url ? `Source: ${r.url}\n` : ""}${r.notes ? `Notes: ${r.notes}\n` : ""}\n${r.copy_text || "(No saved text. Use read_recipe_page on the source link.)"}`;
     }
     case "save_recipe": {
-      const url = String(a.url || "").trim(); if (!/^https?:\/\//i.test(url)) throw new Error("The link must start with http:// or https://");
-      const saved = await upsertRecipeFromUrl(uid, { url, title: a.title, notes: a.notes, shared: a.shared, addedBy: user.id });
-      return `Saved "${saved.title}" to the recipe box (id ${saved.id}). ${saved.copied ? "Ingredients and method saved" : "Couldn't read the page automatically, no text saved"}${saved.picture ? ", picture saved" : ""}.`;
+      const url = RT.findUrl(a.url || "") || String(a.url || "").trim();
+      if (!url) {
+        if (!String(a.text || "").trim()) throw new Error("Give a link or the recipe text.");
+        const t = saveRecipeText(uid, { title: a.title, text: a.text, notes: a.notes, shared: a.shared, addedBy: user.id });
+        return `Saved "${t.title}" to the recipe box (id ${t.id}): ${t.ingredients} ingredients, ${t.steps} steps.`;
+      }
+      if (!/^https?:\/\//i.test(url)) throw new Error("The link must start with http:// or https://");
+      const saved = await upsertRecipeFromUrl(uid, { url, title: a.title, notes: a.notes, shared: a.shared, text: a.text, addedBy: user.id });
+      return `Saved "${saved.title}" to the recipe box (id ${saved.id}). ${saved.copied ? "Ingredients and method saved" : `No text saved${saved.warning ? `: ${saved.warning}` : ""}`}${saved.picture ? ", picture saved" : ""}.`;
     }
     case "rate_dish": {
       let dish = null;
@@ -1091,10 +1081,12 @@ async function mcpTool(user, name, a = {}) {
       return `Saved: ${kid.name} — ${RATING_WORD[value]} — "${dish.title}".`;
     }
     case "read_recipe_page": {
-      const url = String(a.url || "").trim(); if (!/^https?:\/\//i.test(url)) throw new Error("The link must start with http:// or https://");
+      const url = RT.findUrl(a.url || "") || String(a.url || "").trim(); if (!/^https?:\/\//i.test(url)) throw new Error("The link must start with http:// or https://");
       const r = await readRecipe(url);
-      if (!r || !r.text) return "Couldn't read a recipe from that page.";
-      return `# ${r.title || url}\n\n${r.text}`;
+      if (r.error) return `Couldn't read a recipe from that page: ${r.error}`;
+      const head = `# ${r.title || url}\nSource: ${r.canonical || r.url}${r.archived ? ` (from the Internet Archive copy of ${r.archived})` : ""}`;
+      if (!r.text) return `${head}\n\n${r.warning || "No recipe found on that page."}${r.description ? `\n\n${r.description}` : ""}`;
+      return `${head}\n\n${r.text}${r.warning ? `\n\nNote: ${r.warning}` : ""}`;
     }
     default: throw new Error(`Unknown tool ${name}`);
   }

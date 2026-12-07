@@ -37,8 +37,20 @@
     } catch { return ""; }
   }
   function recipeId(url) { let h = 5381; const s = url.trim().toLowerCase(); for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return "r" + h.toString(16) + s.length.toString(16); }
-  function normalizeUrl(v) { v = (v || "").trim(); if (!v) return ""; if (!/^https?:\/\//i.test(v)) v = "https://" + v; try { const u = new URL(v); return u.hostname.includes(".") ? u.toString() : null; } catch { return null; } }
-  const looksLikeUrl = (v) => /^(https?:\/\/|www\.)\S+$/i.test(v.trim()) || /^[a-z0-9-]+(\.[a-z0-9-]+)+\/\S*$/i.test(v.trim());
+  // A link as people paste it ("Look at this! https://...?utm_source=..."): the link alone, without tracking bits.
+  function normalizeUrl(v) {
+    v = (v || "").trim(); if (!v) return "";
+    v = RecipeText.findUrl(v) || v;
+    if (!/^https?:\/\//i.test(v)) v = "https://" + v;
+    try { const u = new URL(v); return u.hostname.includes(".") && !/\s/.test(v) ? RecipeText.cleanUrl(u.toString()) : null; } catch { return null; }
+  }
+  const looksLikeUrl = (v) => !!RecipeText.findUrl(v) || /^[a-z0-9-]+(\.[a-z0-9-]+)+\/\S*$/i.test(v.trim());
+  // The recipe already in the box for a link, even if it was saved with a slightly different link.
+  function findRecipe(url) {
+    if (!url) return null;
+    const id = recipeId(url), key = RecipeText.urlKey(url);
+    return recipes.find((r) => r.id === id) || recipes.find((r) => r.url && RecipeText.urlKey(r.url) === key) || null;
+  }
   function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
   function newId() { return "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   // Same as dishKeyOf in server.js: a rating belongs to the dish, so it follows it from week to week.
@@ -55,6 +67,8 @@
 
   // ---------- icons ----------
   const ICONS = {
+    grip: '<circle cx="9" cy="6.5" r=".9"/><circle cx="15" cy="6.5" r=".9"/><circle cx="9" cy="12" r=".9"/><circle cx="15" cy="12" r=".9"/><circle cx="9" cy="17.5" r=".9"/><circle cx="15" cy="17.5" r=".9"/>',
+    camera: '<path d="M4 8.6A2.6 2.6 0 0 1 6.6 6h1.6l1.5-2.2h4.6L15.8 6h1.6A2.6 2.6 0 0 1 20 8.6v8.2a2.6 2.6 0 0 1-2.6 2.6H6.6A2.6 2.6 0 0 1 4 16.8z"/><circle cx="12" cy="12.6" r="3.4"/>',
     calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
     calplus: '<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M12 13v5M9.5 15.5h5"/>',
     book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"/><path d="M9 7.5h6"/>',
@@ -250,14 +264,14 @@
       if (v === "week") renderWeek();
       if (changed) window.scrollTo(0, 0);
     };
-    if (user && view !== v && document.startViewTransition && !reduced.matches && document.visibilityState === "visible") document.startViewTransition(apply);
+    if (user && view !== v && document.startViewTransition && !reduced.matches && document.visibilityState === "visible") document.startViewTransition(apply).ready.catch(() => {});
     else apply();
   }
   window.addEventListener("hashchange", route);
 
   // ---------- week ----------
   function boxFor(m) {
-    if (m.url) return recipes.find((r) => r.id === recipeId(m.url)) || null;
+    if (m.url) return findRecipe(m.url);
     const t = normTitle(m.title);
     return recipes.find((r) => !r.url && normTitle(r.title) === t) || null;
   }
@@ -456,9 +470,9 @@
       meals = c || []; loadingWeek = !c; activeDay = -1;
       renderWeek(); if (view === "shop") renderShop(true);
     };
-    if (document.startViewTransition && !reduced.matches && view === "week") {
+    if (document.startViewTransition && !reduced.matches && view === "week" && document.visibilityState === "visible") {
       document.documentElement.dataset.dir = dir < 0 ? "prev" : "next";
-      document.startViewTransition(apply).finished.finally(() => { delete document.documentElement.dataset.dir; });
+      const vt = document.startViewTransition(apply); vt.ready.catch(() => {}); vt.finished.catch(() => {}).finally(() => { delete document.documentElement.dataset.dir; });
     } else apply();
     loadWeek();
   };
@@ -585,7 +599,9 @@
     const panel = $(".panel", d); panel.style.transform = "";
     requestAnimationFrame(() => requestAnimationFrame(() => { d.dataset.state = "open"; }));
   }
-  function closeSheet(d) {
+  // A sheet can ask before it closes (d.beforeClose, e.g. "leave without saving?"); force skips that.
+  async function closeSheet(d, force = false) {
+    if (!force && d.beforeClose && d.open && d.dataset.state !== "closing" && !(await d.beforeClose())) { $(".panel", d).style.transform = ""; return false; }
     return new Promise((resolve) => {
       if (!d.open || d.dataset.state === "closing") return resolve();
       d.dataset.state = "closing";
@@ -629,35 +645,20 @@
   }
 
   // ---------- recipe text: facts, ingredients, method ----------
-  function headingOf(l) {
-    let m = /^#{1,4}\s+(.+)$/.exec(l); if (m) return m[1].replace(/[*_]/g, "").trim();
-    if (/^(INGREDIENTS|METHOD|[A-Z][A-Z \-&]{3,})$/.test(l)) return l;
-    m = /^\**(ingredients|method|instructions|directions|steps|preparation)\**\s*:?$/i.exec(l); if (m) return m[1];
-    return null;
-  }
+  // The saved copy is read by recipe-text.js, the same reader the server uses.
+  const copyCache = new Map();
   function parseCopy(text) {
-    const out = { intro: [], facts: [], ings: [], steps: [], extra: [] };
-    let sec = "intro";
-    for (const raw of String(text || "").split("\n")) {
-      const l = raw.trim(); if (!l) continue;
-      const h = headingOf(l);
-      if (h !== null) {
-        sec = /ingredient/i.test(h) ? "ings" : /method|instruction|direction|step|preparation|how to/i.test(h) ? "method" : "other";
-        if (sec === "other") out.extra.push({ h: h.charAt(0) + h.slice(1).toLowerCase(), lines: [] });
-        continue;
-      }
-      if (!out.facts.length && /^(serves|makes|yield|prep|cook|total|time)\b[^:]{0,20}:/i.test(l)) {
-        const f = l.split(/\s*[·|]\s*/).map((s) => { const i = s.indexOf(":"); return i > 0 ? { k: s.slice(0, i).trim(), v: s.slice(i + 1).trim() } : null; }).filter((x) => x && x.v);
-        if (f.length) { out.facts = f; continue; }
-      }
-      const b = /^[-*•]\s+(.*)$/.exec(l), n = /^\d+[.)]\s+(.*)$/.exec(l);
-      if (sec === "other") { out.extra.at(-1).lines.push(b ? b[1] : n ? n[1] : l); continue; }
-      if (b) { (sec === "method" ? out.steps : out.ings).push(b[1]); continue; }
-      if (n) { (sec === "ings" ? out.ings : out.steps).push(n[1]); continue; }
-      if (sec === "intro") out.intro.push(l);
-      else if (sec === "method") out.steps.push(l);
-      else out.ings.push(l);
-    }
+    text = String(text || "");
+    if (copyCache.has(text)) return copyCache.get(text);
+    const r = RecipeText.parse(text);
+    const facts = [];
+    const yf = RecipeText.yieldFact(r.yield);
+    if (yf) facts.push(yf);
+    for (const [k, label] of [["prep", "Prep"], ["cook", "Cook"], ["rest", "Rest"], ["total", "Total"]]) if (r.times[k]) facts.push({ k: label, v: r.times[k] });
+    facts.push(...r.facts);
+    const out = { r, facts, intro: r.description ? [r.description] : [], ings: r.ingredients.flatMap((g) => g.items), steps: r.steps.flatMap((g) => g.items) };
+    if (copyCache.size > 300) copyCache.clear();
+    copyCache.set(text, out);
     return out;
   }
 
@@ -705,30 +706,69 @@
     $("#dNotes").hidden = !notes; $("#dNotes").textContent = notes;
     const owner = recipe ? (recipe.ownerId || "me") : "";
     tickKey = recipe ? `wt-ticks:${owner}:${recipe.id}` : ""; stepKey = recipe ? `wt-steps:${owner}:${recipe.id}` : "";
-    $("#dRecipe").innerHTML = recipeHtml(recipe, url);
+    $("#dRecipe").innerHTML = recipeHtml(recipe, url, !!meal || sheetCtx.kind === "mine");
     applyTicks();
   }
-  function recipeHtml(recipe, url) {
-    if (!recipe?.copyText) return `<p class="hint">${url ? "No saved copy of this recipe yet. Open the original, or edit to fetch it from the link." : "No recipe text saved yet. Edit to paste it in."}</p>`;
-    const p = parseCopy(recipe.copyText);
+  // Servings chosen on the open recipe; amounts are scaled for display only, the saved copy stays as written.
+  let scale = { key: "", base: null, n: null, mult: 1, unit: "servings" };
+  const MULTS = [0.5, 1, 1.5, 2, 3, 4];
+  const scaleFactor = () => (scale.base ? scale.n / scale.base : scale.mult);
+  function scalerHtml() {
+    const f = scaleFactor();
+    const one = (u) => (u === "loaves" ? "loaf" : u.replace(/([^s])s$/, "$1"));
+    const label = !scale.base ? `${RecipeText.fmtNumber(scale.mult, "other")}× the recipe`
+      : scale.unit ? `${scale.n} ${scale.n === 1 ? one(scale.unit) : scale.unit}` : `Makes ${scale.n}`;
+    const down = scale.base ? scale.n <= 1 : scale.mult <= MULTS[0], up = scale.base ? scale.n >= 99 : scale.mult >= MULTS[MULTS.length - 1];
+    return `<div class="scaler${f !== 1 ? " on" : ""}" role="group" aria-label="Scale the recipe">
+      <button type="button" data-scale="-1" aria-label="Fewer"${down ? " disabled" : ""}>−</button>
+      <span class="sv" aria-live="polite">${esc(label)}</span>
+      <button type="button" data-scale="1" aria-label="More"${up ? " disabled" : ""}>+</button>
+      ${f !== 1 ? `<button type="button" class="linkbtn" data-scale="0">Reset</button>` : ""}
+    </div>`;
+  }
+  function applyScale() {
+    const f = scaleFactor();
+    for (const el of $$("#dRecipe [data-raw]")) el.textContent = RecipeText.scaleIngredient(el.dataset.raw, f);
+    const sc = $("#dRecipe .scaler"); if (sc) sc.outerHTML = scalerHtml();
+  }
+  function recipeHtml(recipe, url, editable = false) {
+    const editBtn = editable ? `<button type="button" class="btn sm ghost" data-redit>${icon("edit")}Edit recipe</button>` : "";
+    if (!recipe?.copyText) {
+      const msg = url ? "No copy of this recipe saved yet." : "No recipe written down yet.";
+      return editable
+        ? `<div class="dsec"><div class="sechead"><h3>Recipe</h3></div><div class="rempty"><p class="hint">${msg} ${url ? "It can be read from the link, or written in." : "Write it in, or paste it from anywhere."}</p><button type="button" class="btn soft" data-redit>${icon("edit")}Add the recipe</button></div></div>`
+        : `<p class="hint">${msg} Open the original.</p>`;
+    }
+    const p = parseCopy(recipe.copyText), r = p.r;
     const facts = p.facts.length ? `<div class="facts">${p.facts.map((f) => `<div class="fact"><small>${esc(f.k)}</small><b>${esc(f.v)}</b></div>`).join("")}</div>` : "";
     const intro = p.intro.length ? `<p class="intro">${esc(p.intro.join(" "))}</p>` : "";
     const wake = "wakeLock" in navigator ? `<label class="switch"><input type="checkbox" id="wakeT"${wakeLock ? " checked" : ""}> Keep screen on</label>` : "";
-    const extra = p.extra.filter((x) => x.lines.length).map((x) => `<div class="extra"><p class="colhead"><span class="ct">${esc(x.h)}</span></p>${x.lines.map((l) => `<p>${esc(l)}</p>`).join("")}</div>`).join("");
-    if (!p.ings.length && !p.steps.length) return `<div class="dsec"><div class="sechead"><h3>Recipe</h3>${wake}</div><div style="display:flex;flex-direction:column;gap:12px">${facts}${intro}${extra}</div></div>`;
-    const ings = p.ings.map((t, i) => /:$/.test(t) && t.length < 60
-      ? `<li class="colhead" style="margin:10px 0 2px"><span>${esc(t.replace(/:$/, ""))}</span></li>`
-      : `<li><label class="tick"><input type="checkbox" data-ing="${i}"><span>${esc(t)}</span></label></li>`).join("");
-    const steps = p.steps.map((t, i) => `<li data-step="${i}"><span>${esc(t)}</span></li>`).join("");
+    const notes = r.notes.length ? `<div class="extra rnotes"><p class="colhead"><span class="ct">Notes</span></p>${r.notes.map((l) => `<p>${esc(l)}</p>`).join("")}</div>` : "";
+    const extra = r.extras.map((x) => `<div class="extra"><p class="colhead"><span class="ct">${esc(x.name)}</span></p>${x.lines.map((l) => `<p>${esc(l)}</p>`).join("")}</div>`).join("");
+    if (!p.ings.length && !p.steps.length) return `<div class="dsec"><div class="sechead"><h3>Recipe</h3><div class="sechacts">${wake}${editBtn}</div></div><div style="display:flex;flex-direction:column;gap:12px">${facts}${intro}${notes}${extra}</div></div>`;
+    // Scaling: by servings when the recipe says how many it serves, otherwise by batches (×½, ×2…).
+    const key = `${recipe.ownerId || "me"}:${recipe.id}:${recipe.copyText.length}`;
+    if (scale.key !== key) {
+      const base = RecipeText.servingsOf(r.yield);
+      const ok = base && base >= 1 && base <= 99;
+      const yf = RecipeText.yieldFact(r.yield);
+      const unit = !yf || yf.k === "Serves" ? "servings" : yf.v.replace(/^[\d\s.,½¼¾⅓⅔–-]+/, "").trim();
+      scale = { key, base: ok ? Math.round(base) : null, n: ok ? Math.round(base) : null, mult: 1, unit };
+    }
+    const canScale = p.ings.some((t) => RecipeText.parseIngredient(t).qty != null);
+    let i = 0, n = 0;
+    const f = scaleFactor();
+    const ings = r.ingredients.map((g) => `${g.name ? `<p class="grp">${esc(g.name)}</p>` : ""}<ul class="ings">${g.items.map((t) => `<li><label class="tick"><input type="checkbox" data-ing="${i++}"><span data-raw="${esc(t)}">${esc(RecipeText.scaleIngredient(t, f))}</span></label></li>`).join("")}</ul>`).join("");
+    const steps = r.steps.map((g) => `${g.name ? `<p class="grp">${esc(g.name)}</p>` : ""}<ol class="method">${g.items.map((t) => `<li data-step="${n++}"><span>${esc(t)}</span></li>`).join("")}</ol>`).join("");
     return `<div class="dsec">
-      <div class="sechead"><h3>Recipe</h3>${wake}</div>
+      <div class="sechead"><h3>Recipe</h3><div class="sechacts">${wake}${editBtn}</div></div>
       <div style="display:flex;flex-direction:column;gap:14px;margin-bottom:${facts || intro ? 18 : 0}px">${facts}${intro}</div>
       <div class="recipe" data-tab="ings">
         ${p.ings.length && p.steps.length ? `<div class="seg rtabs" role="group" aria-label="Recipe part"><button type="button" data-rtab="ings" aria-pressed="true">Ingredients<span class="n">${p.ings.length}</span></button><button type="button" data-rtab="method" aria-pressed="false">Method<span class="n">${p.steps.length}</span></button></div>` : ""}
-        ${p.ings.length ? `<div class="rings"><p class="colhead"><span class="ct">Ingredients</span><button type="button" class="linkbtn" data-untick hidden>Untick all</button></p><ul class="ings">${ings}</ul></div>` : ""}
-        ${p.steps.length ? `<div class="rmethod"><p class="colhead"><span class="ct">Method</span></p><ol class="method">${steps}</ol></div>` : ""}
+        ${p.ings.length ? `<div class="rings"><p class="colhead"><span class="ct">Ingredients</span><button type="button" class="linkbtn" data-untick hidden>Untick all</button></p>${canScale ? scalerHtml() : ""}${ings}</div>` : ""}
+        ${p.steps.length ? `<div class="rmethod"><p class="colhead"><span class="ct">Method</span></p>${steps}</div>` : ""}
       </div>
-      ${extra}
+      ${notes}${extra}
     </div>`;
   }
   function applyTicks() {
@@ -761,17 +801,28 @@
     if (e.target.id === "wakeT") setWake(e.target.checked);
   });
   detail.addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-face],[data-dcook],[data-dedit],[data-dplan],[data-dcopy],[data-move],[data-rtab],[data-untick],[data-step],#dKidsSetup"); if (!t) return;
+    const t = e.target.closest("[data-face],[data-dcook],[data-dedit],[data-redit],[data-dplan],[data-dcopy],[data-move],[data-rtab],[data-untick],[data-step],[data-scale],#dKidsSetup"); if (!t) return;
     const d = sheetData(); if (!d) return;
     const ds = t.dataset;
     if (ds.face !== undefined) return setRating(ds.key, ds.kid, Number(ds.face), d.title);
+    if (ds.scale !== undefined) {
+      const dir = Number(ds.scale);
+      if (!dir) { scale.n = scale.base; scale.mult = 1; }
+      else if (scale.base) scale.n = Math.min(99, Math.max(1, scale.n + dir));
+      else scale.mult = MULTS[Math.min(MULTS.length - 1, Math.max(0, MULTS.indexOf(scale.mult) + dir))];
+      haptic(); applyScale(); return;
+    }
     if (ds.step !== undefined) { const s = loadSet(stepKey), i = Number(ds.step); s.has(i) ? s.delete(i) : s.add(i); saveSet(stepKey, s); applyTicks(); return; }
     if (ds.rtab) { const rc = t.closest(".recipe"); rc.dataset.tab = ds.rtab; for (const b of $$("[data-rtab]", rc)) b.setAttribute("aria-pressed", String(b === t)); return; }
     if (ds.untick !== undefined) { store(tickKey, undefined); store(stepKey, undefined); applyTicks(); return; }
     if (t.id === "dKidsSetup") { await closeSheet(detail); return openKids(); }
     if (ds.dcook !== undefined) return toggleCooked(d.meal.id);
     if (ds.move !== undefined) return moveMeal(d.meal.id, Number(ds.move));
-    if (ds.dedit !== undefined) { closeSheet(detail); return d.meal ? openAdd({ meal: d.meal }) : openRecipeForm(d.recipe); }
+    if (ds.dedit !== undefined) { const back = { ...sheetCtx }; closeSheet(detail); return d.meal ? openAdd({ meal: d.meal }) : openRecipeForm(d.recipe, { back }); }
+    if (ds.redit !== undefined) {
+      const back = { ...sheetCtx }; closeSheet(detail);
+      return d.recipe && !d.recipe.ownerId ? openRecipeForm(d.recipe, { back }) : openRecipeForm(null, { back, title: d.title, url: d.url || "", fromMeal: d.meal && !d.url ? d.meal.title : "" });
+    }
     if (ds.dplan !== undefined) {
       closeSheet(detail);
       if (sheetCtx?.kind === "shared" || d.recipe.ownerId) { try { openAdd({ recipe: await copyShared(d.recipe) }); } catch (ex) { toast(ex.message); } }
@@ -848,28 +899,76 @@
     }
     list.innerHTML = html;
   }
+  // What reading a link found, in a few words: "9 ingredients · 6 steps · 45 min · serves 4".
+  function readSummary(r) {
+    if (!r) return "";
+    const bits = [];
+    if (r.ingredients) bits.push(plural(r.ingredients, "ingredient"));
+    if (r.steps) bits.push(plural(r.steps, "step"));
+    const time = r.times?.total || r.times?.cook; if (time) bits.push(time);
+    const yf = RecipeText.yieldFact(r.yield);
+    if (yf) bits.push(`${yf.k.toLowerCase()} ${yf.v}`);
+    return bits.join(" · ");
+  }
+  // The status line under a link being read, shared by the add sheet and the recipe form.
+  function readStatusHtml(L) {
+    if (!L || L.status === "busy") return `<span class="status busy">Reading the recipe…</span>`;
+    const r = L.r;
+    if (r?.text) {
+      const extra = r.archived ? ` <span class="hint">(from the web archive's copy of ${esc(r.archived)})</span>` : "";
+      return `<span class="status ok">${icon("check")}Got it: ${esc(readSummary(r))}</span>${extra}${r.warning ? `<span class="hint readwarn">${esc(r.warning)}</span>` : ""}`;
+    }
+    return `<span class="status">${esc(r?.warning || L.err || "Couldn't read this website automatically.")}</span>`;
+  }
   function renderLinkCard(url) {
     const list = $("#addList");
     if (!url) { list.innerHTML = `<p class="hint err" style="padding:8px">That link doesn't look right. Copy it again from the address bar.</p>`; return; }
-    const existing = recipes.find((r) => r.id === recipeId(url));
-    if (existing) { add.link = null; list.innerHTML = `<p class="picksec">Already in your recipe box</p>` + pickRow(existing); return; }
+    const existing = findRecipe(url) || (add.link?.url === url && add.link.r?.canonical ? findRecipe(add.link.r.canonical) : null);
+    if (existing) { list.innerHTML = `<p class="picksec">Already in your recipe box</p>` + pickRow(existing); return; }
     if (add.link?.url !== url) { add.link = { url, status: "busy", r: null }; fetchLink(url); }
     const L = add.link, r = L.r;
     const name = r?.title || titleFromUrl(url) || siteOf(url);
-    let status;
-    if (L.status === "busy") status = `<span class="status busy">Reading the recipe…</span>`;
-    else if (r?.text) status = `<span class="status ok">${icon("check")}${r.structured ? `Saved a copy: ${plural(r.ingredients, "ingredient")}, ${plural(r.steps, "step")}` : "Saved the page text"}</span>`;
-    else status = `<span class="status">Couldn't read this website automatically. You can still add it and paste the recipe in later.</span>`;
-    list.innerHTML = `<div class="linkcard">${r?.image ? `<div class="lpic"><img class="fade" src="${esc(r.image)}" alt="" referrerpolicy="no-referrer"></div>` : ""}<div class="lb"><small class="hint">${esc(siteOf(url))}</small><b>${esc(name)}</b>${status}<div style="margin-top:4px"><button type="button" class="btn primary" data-linknext${L.status === "busy" ? " disabled" : ""}>Choose a day${icon("right")}</button></div></div></div>`;
+    const busy = L.status === "busy";
+    list.innerHTML = `<div class="linkcard">${r?.image ? `<div class="lpic"><img class="fade" src="${esc(r.image)}" alt="" referrerpolicy="no-referrer"></div>` : ""}<div class="lb"><small class="hint">${esc(r?.site || siteOf(url))}</small><b>${esc(name)}</b>${readStatusHtml(L)}<div class="lacts"><button type="button" class="btn primary" data-linknext>Choose a day${icon("right")}</button>${busy ? `<span class="hint">No need to wait: the recipe is saved when it's ready.</span>` : ""}</div></div></div>`;
+  }
+  async function readLink(url) {
+    try {
+      const d = await call("POST", "/api/fetch-recipe", { url });
+      return { r: d.recipe, err: d.error || "" };
+    } catch (e) { console.error(e); return { r: null, err: e.message }; }
   }
   async function fetchLink(url) {
-    let r = null;
-    try { r = (await call("POST", "/api/fetch-recipe", { url })).recipe; } catch (e) { console.error(e); }
+    const { r, err } = await readLink(url);
     if (add.link?.url !== url) return;
-    add.link.r = r; add.link.status = r ? "done" : "fail";
-    if ($("#step2").getAttribute("aria-hidden") === "true" && addSheet.open) renderAddList();
+    add.link.r = r; add.link.err = err; add.link.status = r ? "done" : "fail";
+    if (!addSheet.open) return;
+    if ($("#step2").getAttribute("aria-hidden") === "true") return renderAddList();
+    // Already on to choosing a day: fill in what arrived, unless it was typed over.
+    if (normalizeUrl($("#fUrl").value) !== url) return;
+    if (r?.text && !$("#fCopy").value.trim()) $("#fCopy").value = r.text;
+    const ti = $("#fTitle"); if (r?.title && (!ti.value.trim() || ti.value.trim() === titleFromUrl(url))) ti.value = r.title;
+    if (r?.image && !add.recipe) { const pt = $("#chosen .pt"); if (pt) pt.innerHTML = `<img class="fade" src="${esc(r.image)}" alt="" referrerpolicy="no-referrer">`; }
+    const st = $("#fStatus"); st.className = ""; st.innerHTML = readStatusHtml(add.link);
   }
   $("#addQ").addEventListener("input", renderAddList);
+  $("#addQ").addEventListener("paste", (e) => {
+    const text = e.clipboardData?.getData("text") || "";
+    if (!/\n/.test(text.trim())) return;
+    const t = RecipeText.tidyText(text);
+    if (!t.ingredients && !t.steps) {
+      const u = RecipeText.findUrl(text);
+      if (u) { e.preventDefault(); $("#addQ").value = u; renderAddList(); }
+      return;
+    }
+    e.preventDefault();
+    const url = normalizeUrl(RecipeText.findUrl(text) || "") || "";
+    add.recipe = url ? findRecipe(url) : null; add.link = null;
+    fillStep2({ title: t.title || add.recipe?.title || "", url, copy: t.text, notes: "" });
+    const st = $("#fStatus"); st.className = ""; st.innerHTML = `<span class="status ok">${icon("check")}Tidied your pasted recipe: ${esc(plural(t.ingredients, "ingredient"))}, ${esc(plural(t.steps, "step"))}</span>`;
+    $("#fMore").open = true;
+    showStep(2);
+    if (!t.title) setTimeout(() => $("#fTitle").focus(), 300);
+  });
   $("#addQ").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
@@ -889,6 +988,7 @@
       const L = add.link; if (!L) return;
       add.recipe = null;
       fillStep2({ title: L.r?.title || titleFromUrl(L.url) || "", url: L.url, copy: L.r?.text || "", notes: "" });
+      const st = $("#fStatus"); st.className = ""; st.innerHTML = L.status === "busy" ? `<span class="status busy">Still reading the recipe. It's saved with the meal when it's ready.</span>` : "";
     }
     showStep(2);
   });
@@ -900,6 +1000,7 @@
     $("#fUrl").value = url || "";
     $("#fCopy").value = copy || "";
     $("#fNotes").value = notes || "";
+    copySummary("#fCopy", "#fCopyInfo");
     $("#fStatus").textContent = ""; $("#fStatus").className = "status";
     $("#fMore").open = false;
     $("#step2Title").textContent = add.meal ? "Edit meal" : "When?";
@@ -923,15 +1024,14 @@
   $("#fUrl").addEventListener("change", async () => {
     const url = normalizeUrl($("#fUrl").value), st = $("#fStatus");
     if (!url) { st.textContent = ""; return; }
-    st.className = "status busy"; st.textContent = "Reading the recipe…";
-    try {
-      const { recipe: r } = await call("POST", "/api/fetch-recipe", { url });
-      if (normalizeUrl($("#fUrl").value) !== url) return;
-      add.link = { url, status: r ? "done" : "fail", r };
-      if (r?.text) { $("#fCopy").value = r.text; st.className = "status ok"; st.innerHTML = `${icon("check")}Saved a fresh copy`; }
-      else { st.className = "status"; st.textContent = "Couldn't read this website automatically. You can paste the recipe in below."; }
-      const ti = $("#fTitle"); if (r?.title && (!ti.value.trim() || ti.value.trim() === titleFromUrl(url))) ti.value = r.title;
-    } catch { st.className = "status"; st.textContent = "Couldn't read this website automatically."; }
+    $("#fUrl").value = url;
+    st.className = ""; st.innerHTML = readStatusHtml(null);
+    const { r, err } = await readLink(url);
+    if (normalizeUrl($("#fUrl").value) !== url) return;
+    add.link = { url, status: r ? "done" : "fail", r, err };
+    if (r?.text) $("#fCopy").value = r.text;
+    st.innerHTML = readStatusHtml(add.link);
+    const ti = $("#fTitle"); if (r?.title && (!ti.value.trim() || ti.value.trim() === titleFromUrl(url))) ti.value = r.title;
   });
   $("#addForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -947,11 +1047,18 @@
     $("#saveBtn").disabled = true;
     try {
       if (url) {
-        const rid = recipeId(url), prev = recipes.find((r) => r.id === rid);
-        await call("PUT", `/api/recipes/${rid}`, { title: prev?.title || title, url, site: data.site, notes: prev?.notes || "", copyText: copy || prev?.copyText || "", imageUrl: add.link?.url === url ? (add.link.r?.image || "") : "", shared: prev ? prev.shared : true, addedAt: prev?.addedAt || Date.now(), lastPlanned: Date.now(), timesPlanned: (prev?.timesPlanned || 0) + (editing ? 0 : 1) });
-      } else if (add.recipe && !editing) {
-        const prev = add.recipe;
-        await call("PUT", `/api/recipes/${prev.id}`, { ...prev, copyText: copy || prev.copyText || "", lastPlanned: Date.now(), timesPlanned: (prev.timesPlanned || 0) + 1 });
+        const prev = findRecipe(url), rid = prev ? prev.id : recipeId(url), link = prev ? prev.url : url;
+        data.url = link; data.site = siteOf(link);
+        const saved = await call("PUT", `/api/recipes/${rid}`, { title: prev?.title || title, url: link, site: data.site, notes: prev?.notes || "", copyText: copy || prev?.copyText || "", imageUrl: add.link?.url === url ? (add.link.r?.image || "") : "", shared: prev ? prev.shared : true, addedAt: prev?.addedAt || Date.now(), lastPlanned: Date.now(), timesPlanned: (prev?.timesPlanned || 0) + (editing ? 0 : 1) });
+        if (saved.reading) checkBackSoon();
+      } else {
+        // No link: the recipe lives in the box under the meal's name. Pasted text makes a new one there.
+        const prev = (!editing && add.recipe) || boxFor({ title, url: "" });
+        if (prev && (!editing || (copy && copy !== prev.copyText))) {
+          await call("PUT", `/api/recipes/${prev.id}`, { ...prev, copyText: copy || prev.copyText || "", ...(editing ? {} : { lastPlanned: Date.now(), timesPlanned: (prev.timesPlanned || 0) + 1 }) });
+        } else if (!prev && copy) {
+          await call("PUT", `/api/recipes/n${newId()}`, { title, url: "", site: "", notes: "", copyText: copy, shared: true, addedAt: Date.now(), lastPlanned: Date.now(), timesPlanned: 1 });
+        }
       }
       await call("PUT", `/api/meals/${m.id}`, data);
       Object.assign(m, data);
@@ -966,74 +1073,437 @@
   });
   $("#deleteBtn").addEventListener("click", async () => { const m = add.meal; if (!m) return; await closeSheet(addSheet); deleteMeal(m); });
 
-  // ---------- add or edit a recipe in the box ----------
+  // ---------- the recipe editor ----------
+  // A recipe is saved as one text (recipe-text.js reads and writes it). Here it is shown as fields and lists:
+  // a photo, the name, a line about it, servings and times, ingredients and steps (with sections), tips, other parts.
   const recipeSheet = $("#recipeSheet");
-  let editingRecipe = null, rLink = null, rTimer = 0;
-  function openRecipeForm(recipe = null) {
-    editingRecipe = recipe; rLink = null;
-    $("#rTitleH").textContent = recipe ? "Edit recipe" : "Add a recipe";
-    $("#rUrl").value = recipe?.url || "";
-    $("#rTitle").value = recipe?.title || "";
-    $("#rNotes").value = recipe?.notes || "";
-    $("#rCopy").value = recipe?.copyText || "";
-    $("#rShared").checked = recipe ? !!recipe.shared : true;
-    $("#rMore").open = !!recipe && !recipe.url;
-    $("#rStatus").textContent = ""; $("#rStatus").className = "status";
-    $("#rPreview").innerHTML = recipe?.hasImage ? `<div class="linkcard" style="animation:none"><div class="lpic">${imgTag(imgSrc(recipe), false)}</div></div>` : "";
-    $("#rDeleteBtn").hidden = !recipe;
-    $("#rformErr").hidden = true;
-    openSheet(recipeSheet);
-    if (!recipe) desktopFocus($("#rUrl"));
-    if (recipe?.url && (!recipe.copyText || !recipe.hasImage)) rFetch(true);
+  let ed = null, rTimer = 0;
+  const LISTS = { ing: "#eIngs", step: "#eSteps", tip: "#eTips" };
+  const ROW_PH = { ing: "e.g. 200 g flour", step: "What to do", tip: "A tip, a swap, how to keep it", grp: "Section, e.g. For the sauce" };
+  const ROW_NAME = { ing: "Ingredient", step: "Step", tip: "Tip" };
+  const oneLine = (s) => String(s || "").replace(/\s*\n\s*/g, " ").replace(/\s{2,}/g, " ").trim();
+  const capsOff = (s) => (s && s === s.toUpperCase() && /[A-Z]/.test(s) ? s.charAt(0) + s.slice(1).toLowerCase() : s || "");
+  const fieldSizing = !!window.CSS?.supports?.("field-sizing", "content");
+  function growTA(ta) { if (fieldSizing || !ta || ta.offsetParent === null) return; ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+  const growAll = () => { for (const ta of $$("textarea", recipeSheet)) if (ta.classList.contains("grow") || ta.closest(".erow")) growTA(ta); };
+
+  function rowEl(kind, text = "", grp = false) {
+    const row = document.createElement("div");
+    row.className = "erow" + (grp ? " grp" : "");
+    row.innerHTML = `<button type="button" class="egrip" aria-label="Move (drag, or use the arrow keys)" title="Drag to move">${icon("grip")}</button>`
+      + `<textarea rows="1" enterkeyhint="next" placeholder="${esc(grp ? ROW_PH.grp : ROW_PH[kind])}" aria-label="${grp ? "Section name" : ROW_NAME[kind]}"></textarea>`
+      + `<button type="button" class="edel" aria-label="Remove" title="Remove">${icon("close")}</button>`;
+    $("textarea", row).value = text;
+    return row;
   }
-  async function rFetch(force = false) {
-    const url = normalizeUrl($("#rUrl").value), st = $("#rStatus");
-    if (!url) { st.textContent = ""; return; }
-    if (!force && rLink?.url === url) return;
-    rLink = { url, r: null };
-    st.className = "status busy"; st.textContent = "Reading the recipe…"; $("#rFetchBtn").disabled = true;
+  function addRow(kind, text = "", grp = false, after = null, focus = true) {
+    const list = $(LISTS[kind]), row = rowEl(kind, text, grp);
+    row.classList.add("fresh");
+    if (after) after.after(row); else list.appendChild(row);
+    const ta = $("textarea", row); growTA(ta);
+    if (focus) { ta.focus(); ta.setSelectionRange(0, 0); }
+    countRows();
+    return row;
+  }
+  function fillList(kind, groups) {
+    const list = $(LISTS[kind]); list.innerHTML = "";
+    for (const g of groups) {
+      if (g.name) list.appendChild(rowEl(kind, capsOff(g.name.replace(/:$/, "")), true));
+      for (const t of g.items) list.appendChild(rowEl(kind, t));
+    }
+  }
+  function readList(kind) {
+    const out = [{ name: "", items: [] }];
+    for (const row of $$(".erow", $(LISTS[kind]))) {
+      const v = oneLine($("textarea", row).value);
+      if (row.classList.contains("grp")) { if (v) out.push({ name: v, items: [] }); continue; }
+      if (v) out.at(-1).items.push(v);
+    }
+    return out.filter((g) => g.items.length);
+  }
+  function countRows() {
+    for (const [kind, sel] of [["ing", "#eIngN"], ["step", "#eStepN"], ["tip", "#eTipN"]]) {
+      const n = $$(".erow:not(.grp) textarea", $(LISTS[kind])).filter((t) => t.value.trim()).length;
+      $(sel).textContent = n ? String(n) : "";
+    }
+  }
+  function extraEl(x = { name: "", lines: [] }) {
+    const d = document.createElement("div"); d.className = "eextra";
+    d.innerHTML = `<div class="eexhead"><input class="input" maxlength="60" placeholder="Name, e.g. Equipment" aria-label="Name of this part"><button type="button" class="iconbtn ghost" data-exdel aria-label="Remove this part">${icon("trash")}</button></div><textarea class="textarea grow" rows="3" aria-label="What goes in this part" placeholder="One thing per line"></textarea>`;
+    $("input", d).value = capsOff(x.name); $("textarea", d).value = (x.lines || []).join("\n");
+    return d;
+  }
+  const readExtras = () => $$("#eExtras .eextra").map((d) => ({ name: $("input", d).value.trim(), lines: $("textarea", d).value.split("\n").map((l) => l.replace(/^\s*[-•*]\s*/, "").trim()).filter(Boolean) })).filter((x) => x.name && x.lines.length);
+
+  // The form, filled from a recipe read by recipe-text.js, and read back into one.
+  function fillForm(r) {
+    $("#eDesc").value = r.description || "";
+    const yf = RecipeText.yieldFact(r.yield);
+    $("#eYieldKind").value = yf?.k || "Serves"; $("#eYield").value = yf?.v || "";
+    $("#ePrep").value = r.times?.prep || ""; $("#eCook").value = r.times?.cook || ""; $("#eTotal").value = r.times?.total || "";
+    ed.keep = { rest: r.times?.rest || "", facts: r.facts || [] };
+    fillList("ing", r.ingredients); fillList("step", r.steps); fillList("tip", r.notes.length ? [{ name: "", items: r.notes }] : []);
+    $("#eExtras").innerHTML = ""; for (const x of r.extras) $("#eExtras").appendChild(extraEl(x));
+    countRows(); requestAnimationFrame(growAll);
+  }
+  const niceTime = (v) => { v = String(v || "").trim(); if (!v) return ""; if (/^\d+$/.test(v)) return `${v} min`; return RecipeText.niceDuration(v) || v; };
+  function readYield() {
+    const v = $("#eYield").value.trim(); if (!v) return "";
+    const bare = /^\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+)?$/.test(v);
+    if ($("#eYieldKind").value === "Serves") return bare ? `${v} servings` : RecipeText.niceYield(v);
+    const m = bare ? `Makes ${v}` : v.replace(/^makes\s+/i, "Makes ");
+    return RecipeText.yieldFact(m).k === "Makes" ? m : `Makes ${v}`;
+  }
+  function readForm() {
+    const times = {};
+    for (const [k, sel] of [["prep", "#ePrep"], ["cook", "#eCook"], ["total", "#eTotal"]]) { const t = niceTime($(sel).value); if (t) times[k] = t; }
+    if (ed.keep?.rest) times.rest = ed.keep.rest;
+    return { ...RecipeText.emptyRecipe(), description: oneLine($("#eDesc").value), yield: readYield(), times, facts: ed.keep?.facts || [],
+      ingredients: readList("ing"), steps: readList("step"), notes: readList("tip").flatMap((g) => g.items), extras: readExtras() };
+  }
+  const edText = () => (ed.mode === "text" ? $("#rCopy").value.trim() : RecipeText.format(readForm()).trim());
+  const hasContent = () => !!edText();
+  function edState() {
+    const p = ed.photo;
+    return JSON.stringify([$("#rTitle").value.trim(), $("#rNotes").value.trim(), $("#rShared").checked, $("#rUrl").value.trim(), edText(), p.kind, p.url || "", p.preview || ""]);
+  }
+  const edDirty = () => !!ed && edState() !== ed.snapshot;
+  function fillFromText(text) {
+    if (ed.mode === "text") { $("#rCopy").value = text; copySummary("#rCopy", "#rCopyInfo"); }
+    else fillForm(RecipeText.parse(text));
+  }
+
+  // Step by step, or the whole recipe as one text (handy for typing fast or pasting).
+  function setEdMode(mode) {
+    if (ed.mode !== mode) {
+      if (mode === "text") $("#rCopy").value = RecipeText.format(readForm());
+      else fillForm(RecipeText.parse($("#rCopy").value));
+    }
+    ed.mode = mode;
+    $("#eForm").hidden = mode !== "form"; $("#eTextBox").hidden = mode !== "text";
+    for (const b of $$("[data-emode]", recipeSheet)) b.setAttribute("aria-pressed", String(b.dataset.emode === mode));
+    if (mode === "text") copySummary("#rCopy", "#rCopyInfo");
+    requestAnimationFrame(growAll);
+  }
+
+  // ---- the photo ----
+  function showPhoto() {
+    const p = ed.photo;
+    const src = p.kind === "file" ? p.preview : p.kind === "url" ? p.url : p.kind === "keep" && ed.recipe?.hasImage ? imgSrc(ed.recipe) : "";
+    $("#ePhoto").classList.toggle("empty", !src);
+    setHTML($("#ePhotoPic"), src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">` : "");
+    $("#ePhotoPickT").textContent = src ? "Change photo" : "Add a photo";
+    $("#ePhotoDel").hidden = !src;
+    const web = ed.link?.r?.image;
+    $("#ePhotoWeb").hidden = !web || (p.kind === "url" && p.url === web);
+  }
+  async function shrinkPhoto(file, max = 1600) {
+    let bmp = null;
+    try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); } catch {}
+    if (!bmp) {
+      // Some formats can't be drawn here: send them as they are if small enough (the server checks them).
+      if (file.size < 11e6 && /^image\/(jpeg|png|webp|gif|avif)$/.test(file.type)) return file;
+      throw new Error("unreadable");
+    }
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
+    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.86));
+    if (!blob) throw new Error("encode");
+    return blob;
+  }
+  async function takePhoto(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(file.name || "")) { toast("That file isn't a photo."); return; }
+    const box = $("#ePhoto"); box.classList.add("busy");
     try {
-      const { recipe: r } = await call("POST", "/api/fetch-recipe", { url });
-      if (normalizeUrl($("#rUrl").value) !== url) return;
-      rLink.r = r;
-      if (!r) { st.className = "status"; st.textContent = "Couldn't read this website automatically. You can paste the recipe in below."; return; }
-      if (r.image) $("#rPreview").innerHTML = `<div class="linkcard"><div class="lpic"><img class="fade" src="${esc(r.image)}" alt="" referrerpolicy="no-referrer"></div></div>`;
-      if (r.text && (force || !$("#rCopy").value.trim())) $("#rCopy").value = r.text;
+      const blob = await shrinkPhoto(file);
+      if (ed.photo.preview) URL.revokeObjectURL(ed.photo.preview);
+      ed.photo = { kind: "file", blob, preview: URL.createObjectURL(blob) };
+      showPhoto();
+    } catch { toast("Couldn't open that photo. Try a JPG or PNG."); }
+    finally { box.classList.remove("busy"); }
+  }
+  async function uploadPhoto(id, blob) {
+    const res = await fetch(`/api/recipes/${encodeURIComponent(id)}/image`, { method: "PUT", headers: { "Content-Type": blob.type || "application/octet-stream" }, body: blob });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "The photo didn't save. Try again.");
+  }
+  $("#ePhotoFile").addEventListener("change", (e) => { const f = e.target.files?.[0]; e.target.value = ""; takePhoto(f); });
+  $("#ePhotoDel").addEventListener("click", () => { if (ed.photo.preview) URL.revokeObjectURL(ed.photo.preview); ed.photo = { kind: "remove" }; showPhoto(); });
+  $("#ePhotoWeb").addEventListener("click", () => { const web = ed.link?.r?.image; if (!web) return; if (ed.photo.preview) URL.revokeObjectURL(ed.photo.preview); ed.photo = { kind: "url", url: web }; showPhoto(); });
+  const ephoto = $("#ePhoto");
+  ephoto.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); ephoto.classList.add("drop"); } });
+  ephoto.addEventListener("dragleave", () => ephoto.classList.remove("drop"));
+  ephoto.addEventListener("drop", (e) => { e.preventDefault(); ephoto.classList.remove("drop"); takePhoto([...(e.dataTransfer?.files || [])].find((f) => /^image\//.test(f.type))); });
+
+  // ---- the link ----
+  async function edRead(force = false) {
+    const url = normalizeUrl($("#rUrl").value), st = $("#rStatus");
+    if (!url) { st.textContent = ""; st.className = "status"; if (ed.link) { ed.link = null; showPhoto(); } $("#eLinkActs").hidden = true; return; }
+    if (!force && ed.link?.url === url) return;
+    const L = ed.link = { url, r: null, status: "busy" };
+    st.className = ""; st.innerHTML = readStatusHtml(L); $("#rFetchBtn").disabled = true;
+    try {
+      const { r, err } = await readLink(url);
+      if (!ed || ed.link !== L) return;
+      Object.assign(L, { r, err, status: r ? "done" : "fail" });
+      st.innerHTML = readStatusHtml(L);
+      $("#eLinkActs").hidden = !ed.recipe?.url;
+      if (!r) return;
+      const untouched = edState() === ed.snapshot;
+      if (r.text && (force || !hasContent())) {
+        if (force && hasContent() && !(await confirmSheet("Use the website's version?", "The ingredients, steps and details here are swapped for what the website says now. Your own notes and the photo stay as they are.", "Use it"))) return;
+        const before = edText();
+        fillFromText(r.text);
+        if (force && before) toast("Updated from the website", { label: "Undo", run: () => fillFromText(before) });
+      }
       const ti = $("#rTitle"); if (r.title && (!ti.value.trim() || ti.value.trim() === titleFromUrl(url))) ti.value = r.title;
-      if (r.text) { st.className = "status ok"; st.innerHTML = `${icon("check")}${r.structured ? `Saved a copy: ${plural(r.ingredients, "ingredient")}, ${plural(r.steps, "step")}` : "Saved the page text. Tidy it up if you like."}`; }
-      else { st.className = "status"; st.textContent = r.image ? "Saved the picture, but couldn't read the recipe text." : "Couldn't read this website automatically."; }
-    } catch (e) { console.error(e); st.className = "status"; st.textContent = "Couldn't read this website automatically. You can paste the recipe in below."; }
-    finally { $("#rFetchBtn").disabled = false; }
+      // The website's photo is used when there is none yet, unless it was removed on purpose (then it is only offered).
+      if (r.image && ed.photo.kind === "keep" && !ed.recipe?.hasImage && ed.recipe?.imageUrl !== "none") ed.photo = { kind: "url", url: r.image };
+      showPhoto();
+      // Filled in by itself when the editor opened: closing without changes needs no "leave without saving?".
+      if (untouched && !force && ed.recipe) ed.snapshot = edState();
+      if (!ed.recipe) { const dup = findRecipe(url) || (r.canonical ? findRecipe(r.canonical) : null); if (dup) st.insertAdjacentHTML("beforeend", `<span class="hint readwarn">“${esc(dup.title)}” is already in your recipe box with this link. Saving updates it.</span>`); }
+    } finally { $("#rFetchBtn").disabled = false; }
   }
   $("#rUrl").addEventListener("input", () => {
     const u = normalizeUrl($("#rUrl").value);
     if (u && !$("#rTitle").value.trim()) { const t = titleFromUrl(u); if (t) $("#rTitle").value = t; }
-    clearTimeout(rTimer); rTimer = setTimeout(() => rFetch(false), 600);
+    clearTimeout(rTimer); rTimer = setTimeout(() => edRead(false), 600);
   });
-  $("#rFetchBtn").addEventListener("click", () => rFetch(true));
+  $("#rFetchBtn").addEventListener("click", () => edRead(true));
+
+  function openRecipeForm(recipe = null, { back = null, title = "", url = "", fromMeal = "" } = {}) {
+    if (ed?.photo?.preview) URL.revokeObjectURL(ed.photo.preview);
+    ed = { recipe, back, fromMeal, photo: { kind: "keep" }, link: null, mode: "form", keep: null };
+    $("#rTitleH").textContent = recipe ? "Edit recipe" : "New recipe";
+    $("#rUrl").value = recipe?.url || url || "";
+    $("#rTitle").value = recipe?.title || title || "";
+    $("#rNotes").value = recipe?.notes || "";
+    $("#rShared").checked = recipe ? !!recipe.shared : true;
+    $("#rStatus").textContent = ""; $("#rStatus").className = "status";
+    $("#rDeleteBtn").hidden = !recipe;
+    $("#rformErr").hidden = true;
+    // A new recipe usually starts from a link, so the link goes first; when editing it waits at the bottom.
+    const box = $("#eLinkBox"), body = $(".ed", recipeSheet);
+    if (recipe) $("#eLinkHome").appendChild(box); else body.insertBefore(box, body.firstChild);
+    $("#eLinkActs").hidden = !recipe?.url;
+    fillForm(RecipeText.parse(recipe?.copyText || ""));
+    setEdMode("form");
+    showPhoto();
+    ed.snapshot = edState();
+    $(".pscroll", recipeSheet).scrollTop = 0;
+    openSheet(recipeSheet);
+    requestAnimationFrame(growAll);
+    if (!recipe) desktopFocus(url || title ? $("#rTitle") : $("#rUrl"));
+    if ((recipe?.url || url) && (!recipe?.copyText || !recipe?.hasImage)) edRead(false);
+  }
+  recipeSheet.beforeClose = async () => !edDirty() || (await confirmSheet("Leave without saving?", "Your changes to this recipe will be lost.", "Leave"));
+
+  // ---- typing in the lists ----
+  recipeSheet.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-emode],[data-eadd],.edel,[data-exdel]"); if (!t || !ed) return;
+    if (t.dataset.emode) return setEdMode(t.dataset.emode);
+    if (t.dataset.eadd) {
+      const k = t.dataset.eadd;
+      if (k === "extra") { const d = extraEl(); $("#eExtras").appendChild(d); $("input", d).focus(); return; }
+      const [kind, grp] = k.split("-");
+      const list = $(LISTS[kind]), last = list.lastElementChild;
+      // An empty last row is reused rather than adding another one under it.
+      if (!grp && last && !last.classList.contains("grp") && !$("textarea", last).value.trim()) { $("textarea", last).focus(); return; }
+      addRow(kind, "", !!grp);
+      return;
+    }
+    if (t.dataset.exdel !== undefined) { t.closest(".eextra").remove(); return; }
+    if (t.classList.contains("edel")) removeRow(t.closest(".erow"));
+  });
+  function removeRow(row, quiet = false) {
+    const list = row.parentElement, next = row.nextElementSibling, prev = row.previousElementSibling;
+    const text = $("textarea", row).value.trim();
+    row.remove(); countRows();
+    const focusTo = prev || next;
+    if (focusTo) { const ta = $("textarea", focusTo); ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); }
+    if (!quiet && text) toast(`Removed “${text.length > 28 ? text.slice(0, 26) + "…" : text}”`, { label: "Undo", run: () => { if (next?.parentElement === list) next.before(row); else list.appendChild(row); countRows(); growTA($("textarea", row)); } });
+  }
+  function moveRow(row, dir) {
+    const sib = dir < 0 ? row.previousElementSibling : row.nextElementSibling; if (!sib) return;
+    if (dir < 0) sib.before(row); else sib.after(row);
+    row.scrollIntoView({ block: "nearest" });
+  }
+  recipeSheet.addEventListener("keydown", (e) => {
+    if (!ed) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("#rform").requestSubmit(); return; }
+    const grip = e.target.closest?.(".egrip");
+    if (grip && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); moveRow(grip.closest(".erow"), e.key === "ArrowUp" ? -1 : 1); grip.focus(); return; }
+    // Enter in a one-line field goes to the next field instead of saving half-way through.
+    if (e.key === "Enter" && e.target.matches?.("#recipeSheet input.input") && !e.isComposing) {
+      e.preventDefault();
+      const all = $$("input.input:not([type=checkbox]), textarea", recipeSheet).filter((x) => x.offsetParent !== null);
+      all[all.indexOf(e.target) + 1]?.focus();
+      return;
+    }
+    const ta = e.target.closest?.(".erow textarea"); if (!ta) return;
+    const row = ta.closest(".erow"), kind = row.parentElement.dataset.kind;
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      // Enter on an empty last row ends the list.
+      if (!ta.value.trim() && !row.nextElementSibling && !row.classList.contains("grp")) { removeRow(row, true); $(`[data-eadd="${kind}"]`, recipeSheet).focus(); return; }
+      const a = ta.value.slice(0, ta.selectionStart), b = ta.value.slice(ta.selectionEnd);
+      ta.value = a.trimEnd(); growTA(ta);
+      addRow(kind, b.trimStart(), false, row);
+      return;
+    }
+    if (e.key === "Backspace" && ta.selectionStart === 0 && ta.selectionEnd === 0 && !ta.value) { e.preventDefault(); if (row.previousElementSibling || row.nextElementSibling) removeRow(row, true); return; }
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); moveRow(row, e.key === "ArrowUp" ? -1 : 1); ta.focus(); return; }
+    if (e.key === "ArrowUp" && ta.selectionStart === 0 && ta.selectionEnd === 0 && row.previousElementSibling) { e.preventDefault(); const p = $("textarea", row.previousElementSibling); p.focus(); p.setSelectionRange(p.value.length, p.value.length); return; }
+    if (e.key === "ArrowDown" && ta.selectionStart === ta.value.length && row.nextElementSibling) { e.preventDefault(); const n = $("textarea", row.nextElementSibling); n.focus(); n.setSelectionRange(0, 0); }
+  });
+  recipeSheet.addEventListener("input", (e) => {
+    if (e.target.tagName === "TEXTAREA") growTA(e.target);
+    if (e.target.closest?.(".erow")) countRows();
+  });
+  // Pasting: a whole recipe anywhere fills in everything; several lines in a list become several rows; a picture becomes the photo.
+  recipeSheet.addEventListener("paste", (e) => {
+    if (!ed) return;
+    const cd = e.clipboardData, text = cd?.getData("text") || "";
+    const pic = [...(cd?.files || [])].find((f) => /^image\//.test(f.type));
+    if (pic && !text.trim()) { e.preventDefault(); takePhoto(pic); return; }
+    const el = e.target;
+    if (ed.mode !== "form" || !el.matches?.("textarea, input") || ["rUrl", "rNotes"].includes(el.id) || el.closest(".eextra") || !/\n/.test(text.trim())) return;
+    const t = RecipeText.tidyText(text);
+    if (t.ingredients >= 2 && t.steps >= 1) {
+      e.preventDefault();
+      const before = edText(), title = $("#rTitle").value;
+      fillForm(RecipeText.parse(t.text));
+      if (t.title && (!title.trim() || el.id === "rTitle")) $("#rTitle").value = t.title;
+      toast(`Filled in: ${plural(t.ingredients, "ingredient")}, ${plural(t.steps, "step")}`, { label: "Undo", run: () => { fillFromText(before); $("#rTitle").value = title; } });
+      return;
+    }
+    const row = el.closest(".erow"); if (!row) return;
+    e.preventDefault();
+    const kind = row.parentElement.dataset.kind;
+    const lines = text.split(/\n+/).map((l) => l.replace(/^\s*(?:[-•*▢□☐]|\d+[.)]|step \d+[:.]?)\s*/i, "").trim()).filter(Boolean);
+    const a = el.value.slice(0, el.selectionStart), b = el.value.slice(el.selectionEnd);
+    el.value = a + (lines[0] || ""); growTA(el);
+    let last = row;
+    for (const l of lines.slice(1)) last = addRow(kind, l, false, last, false);
+    const lt = $("textarea", last); lt.value += b; growTA(lt); lt.focus(); lt.setSelectionRange(lt.value.length - b.length, lt.value.length - b.length);
+    countRows();
+  });
+  // Dragging a row by its handle (mouse or finger); the sheet scrolls along near its edges.
+  recipeSheet.addEventListener("pointerdown", (e) => {
+    const grip = e.target.closest(".egrip"); if (!grip || e.button > 0) return;
+    e.preventDefault();
+    const row = grip.closest(".erow"), list = row.parentElement, scroller = $(".pscroll", recipeSheet);
+    const sy = e.clientY, st0 = scroller.scrollTop, base = row.offsetTop;
+    let lastY = e.clientY, raf = 0, moved = false;
+    row.classList.add("dragging"); document.body.classList.add("edragging");
+    try { grip.setPointerCapture(e.pointerId); } catch {}
+    const place = () => {
+      const dy = lastY - sy + (scroller.scrollTop - st0);
+      const center = base + dy + row.offsetHeight / 2;
+      const before = [...list.children].find((s) => s !== row && s.offsetTop + s.offsetHeight / 2 > center) || null;
+      // The other rows step around the dragged one: moving the dragged row itself would make the browser let go of the pointer.
+      let guard = list.children.length;
+      while (row.nextElementSibling !== before && guard--) {
+        const goUp = !!before && !!(before.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING);
+        if (goUp) row.after(row.previousElementSibling); else row.before(row.nextElementSibling);
+        moved = true;
+      }
+      row.style.transform = `translateY(${base + dy - row.offsetTop}px)`;
+    };
+    const tick = () => {
+      const r = scroller.getBoundingClientRect();
+      const v = lastY < r.top + 70 ? -Math.ceil((r.top + 70 - lastY) / 5) : lastY > r.bottom - 100 ? Math.ceil((lastY - (r.bottom - 100)) / 5) : 0;
+      if (v) { scroller.scrollTop += v; place(); }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    const move = (ev) => { if (ev.pointerId !== e.pointerId) return; lastY = ev.clientY; place(); };
+    const up = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
+      row.style.transform = ""; row.classList.remove("dragging"); document.body.classList.remove("edragging");
+      if (moved) countRows();
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+  });
+  // Under the recipe text: what the app reads in it, live as it's typed or pasted.
+  function copySummary(area, info) {
+    const el = $(info); if (!el) return;
+    const v = $(area).value.trim();
+    if (!v) { el.textContent = ""; el.hidden = true; return; }
+    const p = parseCopy(v);
+    el.hidden = false;
+    el.textContent = p.ings.length || p.steps.length ? `Reads as ${[p.ings.length ? plural(p.ings.length, "ingredient") : "", p.steps.length ? plural(p.steps.length, "step") : "", p.r.notes.length ? plural(p.r.notes.length, "note") : ""].filter(Boolean).join(", ")}.` : "No ingredients or steps found yet. Put them under the headings Ingredients and Method.";
+  }
+  // Pasting a recipe from anywhere (an app, a message, a book scan): tidy it into the saved shape.
+  function tidyOnPaste(area, info, titleField) {
+    $(area).addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text") || "";
+      const ta = $(area);
+      if (!/\n/.test(text.trim()) || (ta.value.trim() && !(ta.selectionStart === 0 && ta.selectionEnd === ta.value.length))) return;
+      const t = RecipeText.tidyText(text);
+      if (!t.ingredients && !t.steps) return;
+      e.preventDefault();
+      ta.value = t.text;
+      const tf = $(titleField); if (t.title && tf && !tf.value.trim()) tf.value = t.title;
+      copySummary(area, info);
+      toast(`Tidied: ${plural(t.ingredients, "ingredient")}, ${plural(t.steps, "step")}`);
+    });
+    $(area).addEventListener("input", () => copySummary(area, info));
+  }
+  tidyOnPaste("#rCopy", "#rCopyInfo", "#rTitle");
+  tidyOnPaste("#fCopy", "#fCopyInfo", "#fTitle");
+  // The server reads slow links in the background after saving: look again a little later.
+  let checkTimers = [];
+  function checkBackSoon() {
+    checkTimers.forEach(clearTimeout);
+    checkTimers = [12000, 40000].map((ms) => setTimeout(async () => {
+      const before = new Map(recipes.map((r) => [r.id, `${r.copyText.length}|${r.hasImage}`]));
+      await loadRecipes();
+      if (recipes.some((r) => before.get(r.id) !== `${r.copyText.length}|${r.hasImage}`) && detail.open) renderDetail();
+    }, ms));
+  }
   $("#rform").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!ed) return;
     const err = $("#rformErr"); err.hidden = true;
     const url = normalizeUrl($("#rUrl").value);
-    if (url === null) { err.textContent = "That link doesn't look right. Copy it again from the address bar."; err.hidden = false; return; }
+    if (url === null) { err.textContent = "That link doesn't look right. Copy it again from the address bar."; err.hidden = false; $("#rUrl").focus(); return; }
     const title = $("#rTitle").value.trim();
     if (!title) { err.textContent = "Give the recipe a name."; err.hidden = false; $("#rTitle").focus(); return; }
-    const id = url ? recipeId(url) : (editingRecipe?.id || "n" + newId());
-    const prev = recipes.find((r) => r.id === id) || editingRecipe;
+    const editing = ed.recipe;
+    const same = url ? findRecipe(url) : null;
+    const id = editing && (!url || (editing.url && RecipeText.urlKey(editing.url) === RecipeText.urlKey(url))) ? editing.id : same ? same.id : url ? recipeId(url) : (editing?.id || "n" + newId());
+    const prev = recipes.find((r) => r.id === id) || editing;
+    const link = url && prev?.url && RecipeText.urlKey(prev.url) === RecipeText.urlKey(url) ? prev.url : url;
+    const copyText = edText(), ph = ed.photo;
+    // Without a link, meals and the kids' ratings find a recipe by its name: a new name takes them along.
+    const renameFrom = link ? "" : (editing && !editing.url ? editing.title : ed.fromMeal || "");
     $("#rSaveBtn").disabled = true;
     try {
-      if (editingRecipe && editingRecipe.id !== id) await call("DELETE", `/api/recipes/${editingRecipe.id}`);
-      await call("PUT", `/api/recipes/${id}`, { title, url: url || "", site: url ? siteOf(url) : "", notes: $("#rNotes").value.trim(), copyText: $("#rCopy").value.trim(), imageUrl: rLink?.url === url ? (rLink.r?.image || "") : "", shared: $("#rShared").checked, addedAt: prev?.addedAt || Date.now(), lastPlanned: prev?.lastPlanned || 0, timesPlanned: prev?.timesPlanned || 0 });
-      await closeSheet(recipeSheet);
-      toast(editingRecipe ? "Saved" : "Added to your recipe box");
-      await loadRecipes(); loadShared();
-    } catch (ex) { console.error(ex); err.textContent = ex.message; err.hidden = false; }
+      if (editing && editing.id !== id) await call("DELETE", `/api/recipes/${editing.id}`);
+      const saved = await call("PUT", `/api/recipes/${id}`, { title, url: link || "", site: link ? siteOf(link) : "", notes: $("#rNotes").value.trim(), copyText, clearCopy: !copyText && !!prev?.copyText,
+        imageUrl: ph.kind === "url" ? ph.url : "", noImage: ph.kind === "remove", renameFrom, shared: $("#rShared").checked,
+        addedAt: prev?.addedAt || Date.now(), lastPlanned: prev?.lastPlanned || 0, timesPlanned: prev?.timesPlanned || 0 });
+      if (ph.kind === "file") await uploadPhoto(id, ph.blob);
+      if (saved.reading) checkBackSoon();
+      const back = ed.back;
+      ed.snapshot = edState();
+      await closeSheet(recipeSheet, true);
+      toast(editing ? "Saved" : "Added to your recipe box");
+      await Promise.all([loadRecipes(), renameFrom && normTitle(renameFrom) !== normTitle(title) ? loadWeek() : null]);
+      loadShared();
+      if (back) openDetail(back.kind === "meal" ? back : { kind: "mine", id });
+    } catch (ex) { console.error(ex); err.textContent = ex.message; err.hidden = false; err.scrollIntoView({ block: "nearest" }); }
     finally { $("#rSaveBtn").disabled = false; }
   });
   $("#rDeleteBtn").addEventListener("click", async () => {
-    const r = editingRecipe; if (!r) return;
+    const r = ed?.recipe; if (!r) return;
     if (!(await confirmSheet(`Remove “${r.title}”?`, "It leaves your recipe box. Meals already planned stay where they are."))) return;
-    try { await call("DELETE", `/api/recipes/${r.id}`); await closeSheet(recipeSheet); toast("Removed from your recipe box"); await loadRecipes(); loadShared(); }
+    try { await call("DELETE", `/api/recipes/${r.id}`); await closeSheet(recipeSheet, true); toast("Removed from your recipe box"); await loadRecipes(); loadShared(); }
     catch (ex) { console.error(ex); toast("Couldn't remove it. Try again."); }
   });
   $("#addRecipeBtn").addEventListener("click", () => openRecipeForm());
@@ -1104,10 +1574,7 @@
   for (const b of $$("[data-scope]")) b.addEventListener("click", () => { scope = b.dataset.scope; renderRecipes(true); });
 
   // ---------- shopping list ----------
-  function ingredientsOf(text) {
-    const p = parseCopy(text);
-    return p.ings.filter((t) => !(/:$/.test(t) && t.length < 60));
-  }
+  function ingredientsOf(text) { return parseCopy(text).ings; }
   let shopGroups = [];
   const shopCache = new Map(), shopLoading = new Set();
   async function loadShop(week) {

@@ -17,6 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..700,0..100;1,9..144,300..700,0..100&family=Nunito:wght@400..800&display=swap">
 <link rel="stylesheet" href="/app.css">
+<script src="/recipe-text.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -288,7 +289,8 @@
                 </div>
                 <div class="field">
                   <label class="label" for="fCopy">Saved copy of the recipe</label>
-                  <textarea class="textarea" id="fCopy" rows="6" placeholder="Ingredients and method are saved here from the link, so the recipe survives even if the website removes it. You can also paste them in yourself."></textarea>
+                  <textarea class="textarea" id="fCopy" rows="6" placeholder="Ingredients and method are saved here from the link, so the recipe survives even if the website removes it. You can also paste a recipe from anywhere: it gets tidied up."></textarea>
+                  <p class="hint copyinfo" id="fCopyInfo" hidden></p>
                 </div>
               </div>
             </details>
@@ -306,40 +308,92 @@
 </dialog>
 
 <!-- Add or edit a recipe in the box -->
-<dialog class="sheet" id="recipeSheet" aria-labelledby="rTitleH">
+<dialog class="sheet tall" id="recipeSheet" aria-labelledby="rTitleH">
   <div class="scrim" data-close></div>
   <div class="panel">
     <div class="grab"></div>
     <form class="pscroll" id="rform" novalidate>
-      <div class="phd"><h2 id="rTitleH">Add a recipe</h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
-      <div class="pbd">
-        <div class="field">
-          <label class="label" for="rUrl">Recipe link <small>(paste it from the website)</small></label>
+      <div class="phd"><h2 id="rTitleH">Edit recipe</h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+      <div class="pbd ed">
+        <div class="field elink" id="eLinkBox">
+          <label class="label" for="rUrl">Recipe link <small>(paste it and the rest fills itself in)</small></label>
           <input class="input" id="rUrl" type="url" inputmode="url" placeholder="https://" autocomplete="off">
           <span class="status" id="rStatus"></span>
+          <div class="elinkacts" id="eLinkActs" hidden><button type="button" class="btn sm" id="rFetchBtn"><span data-icon="refresh"></span>Read it again from the website</button></div>
         </div>
-        <div id="rPreview"></div>
+
+        <div class="ephoto" id="ePhoto">
+          <div class="ephoto-pic" id="ePhotoPic"></div>
+          <div class="ephoto-acts">
+            <label class="btn sm glassbtn" id="ePhotoPick"><span data-icon="camera"></span><span id="ePhotoPickT">Add a photo</span><input type="file" id="ePhotoFile" accept="image/*" hidden></label>
+            <button type="button" class="btn sm glassbtn" id="ePhotoWeb" hidden><span data-icon="refresh"></span>Use the website's photo</button>
+            <button type="button" class="btn sm glassbtn danger" id="ePhotoDel" hidden><span data-icon="trash"></span>Remove</button>
+          </div>
+        </div>
+
         <div class="field">
           <label class="label" for="rTitle">Name</label>
-          <input class="input" id="rTitle" type="text" placeholder="e.g. Lemon roast chicken" maxlength="120">
+          <input class="input etitle" id="rTitle" type="text" placeholder="e.g. Lemon roast chicken" maxlength="120" autocomplete="off">
         </div>
-        <div class="field">
-          <label class="label" for="rNotes">Notes <small>(optional)</small></label>
-          <textarea class="textarea" id="rNotes" rows="2" placeholder="Great for weeknights"></textarea>
+
+        <div class="emode" role="group" aria-label="How to edit">
+          <div class="seg"><button type="button" data-emode="form" aria-pressed="true">Step by step</button><button type="button" data-emode="text" aria-pressed="false">As one text</button></div>
         </div>
-        <details class="more" id="rMore">
-          <summary>Saved copy of the recipe<span data-icon="down"></span></summary>
-          <div class="in">
-            <textarea class="textarea" id="rCopy" rows="7" aria-label="Saved copy of the recipe" placeholder="Ingredients and method are saved here from the link. You can also paste them in yourself."></textarea>
-            <div><button type="button" class="btn sm" id="rFetchBtn"><span data-icon="refresh"></span>Fetch again from the link</button></div>
+
+        <div class="eform" id="eForm">
+          <div class="field">
+            <label class="label" for="eDesc">About it <small>(optional)</small></label>
+            <textarea class="textarea grow" id="eDesc" rows="2" placeholder="A line or two: where it comes from, why you love it"></textarea>
           </div>
-        </details>
+          <div class="efacts">
+            <div class="efact">
+              <select class="efl" id="eYieldKind" aria-label="Serves or makes"><option value="Serves">Serves</option><option value="Makes">Makes</option></select>
+              <input class="input" id="eYield" type="text" inputmode="text" placeholder="4" autocomplete="off" aria-label="How many">
+            </div>
+            <div class="efact"><label class="efl" for="ePrep">Prep</label><input class="input" id="ePrep" type="text" placeholder="15 min" autocomplete="off"></div>
+            <div class="efact"><label class="efl" for="eCook">Cook</label><input class="input" id="eCook" type="text" placeholder="30 min" autocomplete="off"></div>
+            <div class="efact"><label class="efl" for="eTotal">Total</label><input class="input" id="eTotal" type="text" placeholder="45 min" autocomplete="off"></div>
+          </div>
+
+          <section class="esec" aria-labelledby="eIngH">
+            <div class="esechead"><h3 id="eIngH">Ingredients</h3><span class="ecount" id="eIngN"></span></div>
+            <div class="elist" id="eIngs" data-kind="ing"></div>
+            <div class="eadd"><button type="button" class="btn sm soft" data-eadd="ing"><span data-icon="plus"></span>Ingredient</button><button type="button" class="btn sm ghost" data-eadd="ing-grp"><span data-icon="plus"></span>Section</button></div>
+          </section>
+
+          <section class="esec" aria-labelledby="eStepH">
+            <div class="esechead"><h3 id="eStepH">Method</h3><span class="ecount" id="eStepN"></span></div>
+            <div class="elist" id="eSteps" data-kind="step"></div>
+            <div class="eadd"><button type="button" class="btn sm soft" data-eadd="step"><span data-icon="plus"></span>Step</button><button type="button" class="btn sm ghost" data-eadd="step-grp"><span data-icon="plus"></span>Section</button></div>
+          </section>
+
+          <section class="esec" aria-labelledby="eTipH">
+            <div class="esechead"><h3 id="eTipH">Tips and notes</h3><span class="ecount" id="eTipN"></span></div>
+            <div class="elist" id="eTips" data-kind="tip"></div>
+            <div class="eadd"><button type="button" class="btn sm soft" data-eadd="tip"><span data-icon="plus"></span>Tip</button></div>
+          </section>
+
+          <div id="eExtras"></div>
+          <div class="eadd"><button type="button" class="btn sm ghost" data-eadd="extra"><span data-icon="plus"></span>Another part <small>(e.g. Equipment)</small></button></div>
+        </div>
+
+        <div class="field etext" id="eTextBox" hidden>
+          <textarea class="textarea" id="rCopy" rows="16" aria-label="The whole recipe as text" placeholder="Paste or type the whole recipe. Headings like Ingredients and Method help, but aren't needed."></textarea>
+          <p class="hint copyinfo" id="rCopyInfo" hidden></p>
+        </div>
+
+        <div class="field">
+          <label class="label" for="rNotes">Your own notes <small>(optional)</small></label>
+          <textarea class="textarea grow" id="rNotes" rows="2" placeholder="e.g. Double the sauce, the kids like it with rice"></textarea>
+        </div>
+        <div id="eLinkHome"></div>
         <label class="switch"><input type="checkbox" id="rShared" checked> Share this recipe with the other members</label>
         <p class="hint err" id="rformErr" hidden></p>
       </div>
       <div class="pft">
         <button type="button" class="btn danger sm" id="rDeleteBtn" hidden><span data-icon="trash"></span>Remove</button>
         <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>Cancel</button>
         <button type="submit" class="btn primary lg" id="rSaveBtn">Save</button>
       </div>
     </form>

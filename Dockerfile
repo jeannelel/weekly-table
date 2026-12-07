@@ -5,6 +5,7 @@ COPY server.js ./
 COPY public ./public
 COPY demo ./demo
 COPY tools ./tools
+COPY lib ./lib
 RUN mkdir -p /data && chown -R node:node /data /app
 USER node
 EXPOSE 8080

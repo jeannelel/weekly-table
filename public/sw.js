@@ -1,7 +1,7 @@
 // The Weekly Table: lets the app open from the home screen, and still show itself without signal.
 // Always asks the server first, so a new version appears straight away; saved copies are only a fallback.
-const CACHE = "wt-v3";
-const SHELL = ["/", "/app.css", "/app.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png"];
+const CACHE = "wt-v4";
+const SHELL = ["/", "/app.css", "/recipe-text.js", "/app.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
