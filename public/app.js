@@ -214,6 +214,7 @@
   const faceOf = (v) => FACES.find((f) => f.v === v);
   const raters = () => (kids.length ? kids : [{ id: "_", name: "The kids" }]);
   function ratingsFor(key) { const r = ratings[key] || {}; return raters().filter((k) => k.id in r).map((k) => ({ kid: k, v: r[k.id] })); }
+  const allRated = (key) => ratingsFor(key).length === raters().length;
   function verdict(key) {
     const rs = ratingsFor(key);
     if (!rs.length) return "new";
@@ -303,23 +304,26 @@
     setHTML($("#strip"), html);
   }
   let tonightKey = "";
+  // The card keeps asking until every kid has a face, and stays a moment after the last tap so it can be seen.
+  let tonightHold = { id: "", until: 0 };
   function renderTonight() {
     const el = $("#tonight");
     const ti = todayIndex();
     if (ti < 0 || loadingWeek || !meals.length) { setHTML(el, ""); tonightKey = ""; return; }
     const todays = mealsOn(ti);
-    let pick = todays.find((m) => !m.cooked) || todays.find((m) => m.cooked && !ratingsFor(dishKey(m)).length);
+    const held = tonightHold.until > Date.now() ? todays.find((m) => m.id === tonightHold.id && m.cooked) : null;
+    let pick = held || todays.find((m) => !m.cooked) || todays.find((m) => m.cooked && !allRated(dishKey(m)));
     let label = "";
     if (pick) label = pick.slot === "dinner" ? "Tonight" : `Today · ${SLOT_LABEL[pick.slot]}`;
     else if (todays.length && ti < 6 && mealsOn(ti + 1).length) { pick = mealsOn(ti + 1)[0]; label = `Tomorrow · ${SLOT_LABEL[pick.slot]}`; }
     const key = pick ? `${pick.id}|${pick.cooked}` : todays.length ? "done" : "empty";
     const enter = key !== tonightKey; tonightKey = key;
     if (pick) {
-      const r = boxFor(pick), k = dishKey(pick), rated = ratingsFor(k).length;
+      const r = boxFor(pick), k = dishKey(pick);
       const facts = r?.copyText ? parseCopy(r.copyText).facts : [];
       const time = facts.find((f) => /total/i.test(f.k)) || facts.find((f) => /cook/i.test(f.k));
       const meta = [pick.url ? esc(pick.site || siteOf(pick.url)) : "Your own recipe", time ? `${esc(time.k)} ${esc(time.v)}` : ""].filter(Boolean).join(" · ");
-      const askKids = pick.cooked && !rated && !label.startsWith("Tomorrow");
+      const askKids = pick.cooked && (held || !allRated(k)) && !label.startsWith("Tomorrow");
       setHTML(el, `<article class="tonight${r?.hasImage ? "" : " nopic"}${enter ? " enter" : ""}">
         ${r?.hasImage ? `<div class="tpic" data-open-meal="${esc(pick.id)}">${imgTag(imgSrc(r), false)}</div>` : `<span class="deco" aria-hidden="true">${PLATE}</span>`}
         <div class="tbody">
@@ -327,7 +331,7 @@
           <h2 class="ttitle" data-open-meal="${esc(pick.id)}">${esc(pick.title)}</h2>
           <div class="tmeta">${meta}</div>
           ${askKids
-            ? `<div class="tkids"><span class="q">How did it go? Tap a face.</span>${kidRows(k)}</div>`
+            ? `<div class="tkids" data-tmeal="${esc(pick.id)}"><span class="q">How did it go? Tap a face.</span>${kidRows(k)}</div>`
             : `<div class="tacts">
                 <button type="button" class="btn primary" data-open-meal="${esc(pick.id)}">${icon("open")}${r?.copyText ? "Open recipe" : "Open"}</button>
                 ${label.startsWith("Tomorrow") ? "" : `<button type="button" class="btn${pick.cooked ? " herb" : ""}" data-cook="${esc(pick.id)}" aria-pressed="${!!pick.cooked}">${icon("check")}${pick.cooked ? "Cooked" : "Mark as cooked"}</button>`}
@@ -1945,7 +1949,11 @@
     if (ds.act === "newrecipe") return openRecipeForm();
     if (ds.add !== undefined) return openAdd({ dayIndex: Number(ds.add), slot: ds.slot || null });
     if (ds.cook) return toggleCooked(ds.cook);
-    if (ds.face !== undefined) { const m = meals.find((x) => dishKey(x) === ds.key); return setRating(ds.key, ds.kid, Number(ds.face), m?.title || ""); }
+    if (ds.face !== undefined) {
+      const held = t.closest("[data-tmeal]")?.dataset.tmeal;
+      if (held) { tonightHold = { id: held, until: Date.now() + 1400 }; setTimeout(renderTonight, 1500); }
+      const m = meals.find((x) => dishKey(x) === ds.key); return setRating(ds.key, ds.kid, Number(ds.face), m?.title || "");
+    }
     if (ds.openMeal) return openDetail({ kind: "meal", mealId: ds.openMeal });
     if (ds.quick) { const r = recipes.find((x) => x.id === ds.quick); if (r) quickPlan(r, Number(ds.day)); return; }
     if (ds.plan) return openAdd({ recipe: recipes.find((r) => r.id === ds.plan) });
