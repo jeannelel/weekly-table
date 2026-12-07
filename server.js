@@ -16,8 +16,13 @@ const COOKIE = "wt_session";
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, "weekly-table.db"));
+// WAL with synchronous=NORMAL: no fsync on every small save (only at checkpoints), which keeps the app
+// responsive when the server's disk is slow. Safe against corruption; at worst the last moment of
+// changes is lost if the whole machine loses power.
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL DEFAULT '',
     pass_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -147,10 +152,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, token_hash TEX
 // The shopping list's ticks, shared by the family, so whoever shops sees what is already in the trolley.
 db.exec("CREATE TABLE IF NOT EXISTS shop_ticks (family_id TEXT NOT NULL, week TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY (family_id, week, item))");
 function familyNameFor(name) { const first = String(name || "").trim().split(/\s+/)[0]; return first ? `${first}'s family` : "My family"; }
+db.exec("BEGIN");
 for (const u of db.prepare("SELECT id, name, kids, created_at FROM users WHERE family_id = ''").all()) {
   db.prepare("INSERT OR IGNORE INTO families (id, name, kids, owner_id, created_at) VALUES (?, ?, ?, ?, ?)").run(u.id, familyNameFor(u.name), u.kids || "[]", u.id, u.created_at);
   db.prepare("UPDATE users SET family_id = ? WHERE id = ?").run(u.id, u.id);
 }
+db.exec("COMMIT");
 function newFamily(ownerId, ownerName, kids = "[]") {
   const id = "f" + newId(11);
   db.prepare("INSERT INTO families (id, name, kids, owner_id, created_at) VALUES (?, ?, ?, ?, ?)").run(id, familyNameFor(ownerName), kids, ownerId, Date.now());
@@ -1076,15 +1083,20 @@ function createDemoCopy(todayIso) {
 function seedDemoFriends() {
   // The pretend friends are rebuilt on every start, so edits to demo/content.js show up after a deploy.
   const now = Date.now();
+  db.exec("BEGIN");
   for (const f of DEMO.friends) {
     db.prepare("INSERT INTO users (id, email, name, pass_hash, created_at, family_id) VALUES (?, ?, ?, '!', ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, family_id = excluded.family_id").run(f.id, `${f.id}@demo.invalid`, f.name, now, f.id);
     db.prepare("INSERT INTO families (id, name, kids, owner_id, created_at) VALUES (?, ?, '[]', ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name").run(f.id, familyNameFor(f.name), f.id, now);
     db.prepare("DELETE FROM recipes WHERE user_id = ?").run(f.id);
     for (const r of f.recipes) insertDemoRecipe.run(f.id, "d-" + r.key, r.title, "", r.text, now - (r.added || 10) * 864e5, 0, 0, r.image, 1);
   }
+  db.exec("COMMIT");
 }
 function sweepDemoCopies() {
-  for (const u of db.prepare("SELECT id FROM users WHERE id LIKE 'demo\\_%' ESCAPE '\\' AND created_at < ?").all(Date.now() - (DEMO_HOURS + 1) * 3600e3)) dropUser(u.id);
+  const old = db.prepare("SELECT id FROM users WHERE id LIKE 'demo\\_%' ESCAPE '\\' AND created_at < ?").all(Date.now() - (DEMO_HOURS + 1) * 3600e3);
+  if (!old.length) return;
+  db.exec("BEGIN");
+  try { for (const u of old) dropUser(u.id); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); console.error("sweeping demo copies", e); }
 }
 seedDemoFriends();
 sweepDemoCopies();
