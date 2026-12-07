@@ -1499,19 +1499,34 @@
   window.addEventListener("scroll", onScroll, { passive: true });
 
   // ---------- sign in / sign up ----------
-  let mode = "signin";
+  let mode = "signin", mailOn = false;
   function setMode(m) {
     mode = m;
     $("#nameField").hidden = m !== "signup";
     $("#authTitle").textContent = m === "signup" ? "Create your account" : "Welcome back";
     $("#authIntro").textContent = m === "signup" ? "Free. Your week stays within your family. Recipes you save are shared with other families unless you say otherwise." : "Sign in to see your week and your recipe box on any device.";
-    $("#forgotHint").hidden = m === "signup";
+    $("#forgotHint").hidden = m === "signup" || mailOn;
+    $("#forgotRow").hidden = m === "signup" || !mailOn;
+    $("#authOk").hidden = true;
     $("#authSubmit").textContent = m === "signup" ? "Create account" : "Sign in";
     $("#switchRow").innerHTML = m === "signup" ? `Already have an account? <button type="button" class="linkbtn" id="toSignIn">Sign in</button>` : `New here? <button type="button" class="linkbtn" id="toSignUp">Create an account</button>`;
     $("#aPass").autocomplete = m === "signup" ? "new-password" : "current-password";
     $("#authErr").hidden = true;
   }
   $("#landing").addEventListener("click", (e) => { if (e.target.id === "toSignUp") setMode("signup"); if (e.target.id === "toSignIn") setMode("signin"); });
+  // Forgot your password? A link to choose a new one arrives by email (when the app has email set up).
+  $("#forgotBtn").addEventListener("click", () => formSheet({
+    title: "Forgot your password?",
+    text: "Type the email you sign in with. We'll send you a link to choose a new password.",
+    fields: [{ label: "Email", type: "email", value: $("#aEmail").value.trim(), autocomplete: "email", placeholder: "you@example.com" }],
+    ok: "Send me a link",
+    async submit([email]) {
+      await call("POST", "/api/forgot", { email: email.trim() });
+      $("#authErr").hidden = true;
+      $("#authOk").textContent = `Check your email. If ${email.trim()} has an account, a link to choose a new password is on its way. It works for one hour. No email after a few minutes? Look in your spam folder.`;
+      $("#authOk").hidden = false;
+    },
+  }));
   $("#authForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = $("#authErr"); err.hidden = true;
@@ -1611,8 +1626,11 @@
     history.replaceState(null, "", location.pathname + "#week");
     call("POST", "/api/link-login", { token: linkToken })
       .then((d) => { showSignedIn(d.user); if (d.choosePassword) setTimeout(() => openPasswordSheet(true), 500); })
-      .catch((ex) => { showSignedOut(); $("#authErr").textContent = ex.message; $("#authErr").hidden = false; });
-  } else call("GET", "/api/me").then((d) => (d.user ? showSignedIn(d.user) : showSignedOut())).catch(showSignedOut);
+      .catch((ex) => {
+        showSignedOut(); $("#authErr").textContent = ex.message; $("#authErr").hidden = false;
+        call("GET", "/api/me").then((d) => { mailOn = !!d.mail; $("#forgotHint").hidden = mailOn; $("#forgotRow").hidden = !mailOn; }).catch(() => {});
+      });
+  } else call("GET", "/api/me").then((d) => { mailOn = !!d.mail; d.user ? showSignedIn(d.user) : showSignedOut(); }).catch(showSignedOut);
   // Opening a sign-in link in a tab that already shows the app only changes the #, so start fresh.
   window.addEventListener("hashchange", () => { if (/^#(signin|join)=/.test(location.hash)) location.reload(); });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {

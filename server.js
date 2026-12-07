@@ -6,6 +6,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const zlib = require("node:zlib");
+const net = require("node:net");
+const tls = require("node:tls");
 const { DatabaseSync } = require("node:sqlite");
 
 const PORT = Number(process.env.PORT || 8080);
@@ -226,10 +228,100 @@ function deleteFamilyData(fid) {
   db.prepare("DELETE FROM families WHERE id = ?").run(fid);
   try { fs.rmSync(path.join(IMG_DIR, fid), { recursive: true, force: true }); } catch {}
 }
-function makeLoginLink(userId) {
+function makeLoginLink(userId, ttl = 24 * 3600e3) {
   const token = newId(24);
-  db.prepare("INSERT INTO login_links (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha256(token), userId, Date.now() + 24 * 3600e3);
+  db.prepare("INSERT INTO login_links (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha256(token), userId, Date.now() + ttl);
   return token;
+}
+
+// ---------- email (for "Forgot your password?") ----------
+// Sent through any mail service that offers SMTP (Gmail, Brevo, Resend...). Off until all of these are set.
+// SMTP_PASS comes from Ankra's secret vault. PUBLIC_URL is fixed in the deployment, never taken from the
+// request, so nobody can make the app email out a link that points somewhere else.
+const MAIL = {
+  host: process.env.SMTP_HOST || "", port: Number(process.env.SMTP_PORT || 465),
+  // Port 465 is encrypted from the first byte; others (587) start plain and switch with STARTTLS.
+  secure: process.env.SMTP_SECURE ? process.env.SMTP_SECURE === "true" : Number(process.env.SMTP_PORT || 465) === 465,
+  user: process.env.SMTP_USER || "", pass: process.env.SMTP_PASS || "",
+  from: process.env.MAIL_FROM || process.env.SMTP_USER || "",
+  site: (process.env.PUBLIC_URL || "").replace(/\/+$/, ""),
+};
+const MAIL_ON = !!(MAIL.host && MAIL.user && MAIL.pass && MAIL.from && /^(https:\/\/|http:\/\/localhost[:/])/.test(MAIL.site + "/"));
+function smtpReader(sock) {
+  let buf = "", lines = [], err = null;
+  const waiters = [];
+  const pump = () => {
+    while (waiters.length) {
+      const end = lines.findIndex((l) => /^\d{3}(?: |$)/.test(l));
+      if (end >= 0) waiters.shift().resolve(lines.splice(0, end + 1).join("\n"));
+      else if (err) waiters.shift().reject(err);
+      else break;
+    }
+  };
+  sock.on("data", (d) => { buf += d.toString("utf8"); let i; while ((i = buf.indexOf("\r\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 2); } pump(); });
+  sock.on("error", (e) => { err = e; pump(); });
+  sock.on("close", () => { err ||= new Error("The mail server closed the connection"); pump(); });
+  return () => new Promise((resolve, reject) => { waiters.push({ resolve, reject }); pump(); });
+}
+const b64lines = (str) => Buffer.from(str, "utf8").toString("base64").replace(/.{1,76}/g, "$&\r\n");
+const mailHeader = (str) => (/^[\x20-\x7e]*$/.test(str) ? str : `=?UTF-8?B?${Buffer.from(str, "utf8").toString("base64")}?=`);
+async function sendMail({ to, subject, text, html }) {
+  const fromAddr = (/<([^>]+)>/.exec(MAIL.from) || [, MAIL.from])[1].trim();
+  const fromName = MAIL.from.includes("<") ? MAIL.from.slice(0, MAIL.from.indexOf("<")).trim().replace(/^"|"$/g, "") : "The Weekly Table";
+  const boundary = "wt-" + newId(9);
+  const message = [
+    `From: ${mailHeader(fromName)} <${fromAddr}>`, `To: <${to}>`, `Subject: ${mailHeader(subject)}`,
+    `Date: ${new Date().toUTCString()}`, `Message-ID: <${newId(12)}@${fromAddr.split("@")[1] || "weekly-table"}>`,
+    "MIME-Version: 1.0", `Content-Type: multipart/alternative; boundary="${boundary}"`, "",
+    `--${boundary}`, "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "", b64lines(text),
+    `--${boundary}`, "Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: base64", "", b64lines(html),
+    `--${boundary}--`, "",
+  ].join("\r\n");
+  const implicit = MAIL.secure;
+  let sock = implicit ? tls.connect({ host: MAIL.host, port: MAIL.port, servername: MAIL.host }) : net.connect({ host: MAIL.host, port: MAIL.port });
+  const killer = setTimeout(() => sock.destroy(new Error("The mail server took too long")), 30000);
+  try {
+    let read = smtpReader(sock);
+    const step = async (line, ok) => {
+      if (line !== null) sock.write(line + "\r\n");
+      const r = await read();
+      if (!ok.some((c) => r.startsWith(String(c)))) throw new Error(`Mail server said: ${r.split("\n").pop().slice(0, 160)}`);
+      return r;
+    };
+    await step(null, [220]);
+    const ehlo = await step("EHLO weekly-table", [250]);
+    if (!implicit) {
+      if (!/STARTTLS/i.test(ehlo)) throw new Error("The mail server doesn't offer a secure connection");
+      await step("STARTTLS", [220]);
+      sock.removeAllListeners("data"); sock.removeAllListeners("close"); sock.removeAllListeners("error");
+      sock = tls.connect({ socket: sock, servername: MAIL.host });
+      await new Promise((resolve, reject) => { sock.once("secureConnect", resolve); sock.once("error", reject); });
+      read = smtpReader(sock);
+      await step("EHLO weekly-table", [250]);
+    }
+    await step("AUTH LOGIN", [334]);
+    await step(Buffer.from(MAIL.user).toString("base64"), [334]);
+    await step(Buffer.from(MAIL.pass).toString("base64"), [235]);
+    await step(`MAIL FROM:<${fromAddr}>`, [250]);
+    await step(`RCPT TO:<${to}>`, [250, 251]);
+    await step("DATA", [354]);
+    await step(message + ".", [250]); // base64 lines never start with a dot, so nothing needs escaping
+    sock.write("QUIT\r\n");
+  } finally { clearTimeout(killer); sock.end(); }
+}
+function resetEmail(name, link) {
+  const hi = name ? `Hi ${name},` : "Hi,";
+  const text = `${hi}\n\nSomeone asked to reset the password for your Weekly Table account. If it was you, open this link within the next hour to sign in and choose a new password:\n\n${link}\n\nThe link works once. If you didn't ask for this, ignore this email: your password stays the same.\n\nThe Weekly Table`;
+  const e = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const html = `<!doctype html><html><body style="margin:0;background:#EDF6F0;padding:32px 16px;font-family:Arial,Helvetica,sans-serif;color:#231A2B">
+<div style="max-width:480px;margin:0 auto;background:#fff;border-radius:22px;padding:32px 28px">
+<p style="margin:0 0 20px;font-family:Georgia,serif;font-size:20px;font-weight:bold">The Weekly <span style="color:#E2245E;font-style:italic">Table</span></p>
+<p style="margin:0 0 14px;font-size:16px;line-height:1.5">${e(hi)}</p>
+<p style="margin:0 0 24px;font-size:16px;line-height:1.5">Someone asked to reset the password for your Weekly Table account. If it was you, tap the button within the next hour to sign in and choose a new password.</p>
+<p style="margin:0 0 24px"><a href="${e(link)}" style="display:inline-block;background:#E2245E;color:#fff;text-decoration:none;font-weight:bold;font-size:16px;padding:14px 26px;border-radius:999px">Choose a new password</a></p>
+<p style="margin:0 0 8px;font-size:14px;line-height:1.5;color:#5D5166">The link works once. If you didn't ask for this, ignore this email: your password stays the same.</p>
+</div></body></html>`;
+  return { subject: "Reset your password for The Weekly Table", text, html };
 }
 
 // ---------- reading a recipe page ----------
@@ -367,7 +459,7 @@ async function api(req, res, url, user) {
   const p = url.pathname, m = req.method;
   const need = () => { if (!user) { json(res, 401, { error: "Please sign in." }); return false; } return true; };
 
-  if (p === "/api/me" && m === "GET") return json(res, 200, { user });
+  if (p === "/api/me" && m === "GET") return json(res, 200, { user, mail: MAIL_ON });
 
   if (p === "/api/signup" && m === "POST") {
     const b = await readBody(req);
@@ -413,6 +505,23 @@ async function api(req, res, url, user) {
     db.prepare("UPDATE sessions SET reset_until = ? WHERE token = ?").run(now + 30 * 60e3, token);
     return json(res, 200, { user: u, choosePassword: true });
   }
+  if (p === "/api/forgot" && m === "POST") {
+    // Always the same answer, whether or not there is an account, so nobody can use this to find out who has one.
+    const b = await readBody(req);
+    const email = clean(b.email, 200).trim().toLowerCase();
+    if (!MAIL_ON) return json(res, 400, { error: "Email isn't set up yet. Ask the person who looks after your family for a sign-in link." });
+    if (!isEmail(email)) return json(res, 400, { error: "That email address doesn't look right." });
+    if (tooManyTries("forgot:" + clientIp(req)) || tooManyTries("forgot:" + email)) return json(res, 429, { error: "Too many tries. Wait a few minutes and try again." });
+    const u = email === DEMO_EMAIL ? null : db.prepare("SELECT id, name, email FROM users WHERE email = ?").get(email);
+    const recent = u ? db.prepare("SELECT count(*) AS n FROM login_links WHERE user_id = ? AND expires_at > ?").get(u.id, Date.now() + 50 * 60e3).n : 0;
+    if (u && recent < 3) {
+      const link = `${MAIL.site}/#signin=${makeLoginLink(u.id, 3600e3)}`;
+      sendMail({ to: u.email, ...resetEmail(u.name, link) })
+        .then(() => console.log("Sent a password reset email"))
+        .catch((e) => console.error("Password reset email failed:", e.message));
+    }
+    return json(res, 200, { ok: true });
+  }
   if (p === "/api/password" && m === "POST") {
     if (!need()) return;
     if (user.demo) return json(res, 400, { error: "The demo's password can't be changed." });
@@ -430,6 +539,7 @@ async function api(req, res, url, user) {
     db.prepare("UPDATE users SET pass_hash = ? WHERE id = ?").run(hashPassword(password), user.id);
     // Every other device signs in again with the new password; this one stays signed in.
     db.prepare("DELETE FROM sessions WHERE user_id = ? AND token != ?").run(user.id, t);
+    db.prepare("DELETE FROM login_links WHERE user_id = ?").run(user.id); // any other reset link stops working
     db.prepare("UPDATE sessions SET reset_until = 0 WHERE token = ?").run(t);
     return json(res, 200, { ok: true });
   }
@@ -1180,4 +1290,7 @@ http.createServer(async (req, res) => {
   }
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405); return res.end(); }
   serveStatic(req, res, url.pathname);
-}).listen(PORT, () => console.log(`The Weekly Table listening on :${PORT}, data in ${DATA_DIR}`));
+}).listen(PORT, () => {
+  console.log(`The Weekly Table listening on :${PORT}, data in ${DATA_DIR}`);
+  console.log(MAIL_ON ? `Password reset emails: on, sent through ${MAIL.host}` : "Password reset emails: off (no mail settings)");
+});

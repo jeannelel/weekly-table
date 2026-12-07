@@ -121,6 +121,7 @@ svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none;
 .label small { font-weight: 600; color: var(--ink-3); font-size: 13px; }
 .hint { font-size: 13.5px; color: var(--ink-3); margin: 0; font-weight: 600; }
 .hint.err { color: var(--accent-2); font-weight: 800; }
+.hint.ok { color: var(--herb-2); font-weight: 800; font-size: 14.5px; line-height: 1.45; }
 .searchbox { position: relative; }
 .searchbox svg.i { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
 .searchbox .input { padding-left: 44px; border-radius: 999px; background: var(--surface); }
