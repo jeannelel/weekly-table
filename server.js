@@ -242,7 +242,9 @@ const MAIL = {
   host: process.env.SMTP_HOST || "", port: Number(process.env.SMTP_PORT || 465),
   // Port 465 is encrypted from the first byte; others (587) start plain and switch with STARTTLS.
   secure: process.env.SMTP_SECURE ? process.env.SMTP_SECURE === "true" : Number(process.env.SMTP_PORT || 465) === 465,
-  user: process.env.SMTP_USER || "", pass: process.env.SMTP_PASS || "",
+  user: (process.env.SMTP_USER || "").trim(),
+  // Gmail shows app passwords in groups of four ("abcd efgh ..."); the spaces aren't part of it.
+  pass: /gmail\.com$/i.test(process.env.SMTP_HOST || "") ? (process.env.SMTP_PASS || "").replace(/\s+/g, "") : (process.env.SMTP_PASS || ""),
   from: process.env.MAIL_FROM || process.env.SMTP_USER || "",
   site: (process.env.PUBLIC_URL || "").replace(/\/+$/, ""),
 };
