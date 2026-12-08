@@ -1,0 +1,46 @@
+# The Weekly Table: Ankra Pipelines (replaces .github/workflows/build.yml).
+# On every push to main: run the tests, build the image from the Dockerfile, scan it, and publish it to
+# the organisation's Ankra registry as sha-<first 7 of the commit> (plus "latest").
+# Deploying stays a separate step: put that tag in deploy/ankra-stack.yaml and run
+#   ankra cluster apply -f deploy/ankra-stack.yaml --cluster playground-0f7706 --wait
+apiVersion: ankra.io/v1
+kind: Pipeline
+metadata:
+  name: "weekly-table"
+on:
+  push:
+    branches: ["main"]
+    paths: ["**", "!deploy/**", "!README.md"] # a deploy-only change builds nothing
+  manual: {}
+defaults:
+  timeout: "30m"
+stages:
+  - name: "checkout"
+    kind: "checkout"
+  - name: "test"
+    kind: "run"
+    needs: ["checkout"]
+    image: "node:24-alpine"
+    run: "node --test test/*.test.js"
+  - name: "build"
+    kind: "build"
+    needs: ["test"]
+    build:
+      dockerfile: "Dockerfile"
+  - name: "scan"
+    kind: "scan"
+    needs: ["build"]
+    scan:
+      scanners: ["trivy"]
+  - name: "gate"
+    kind: "gate"
+    needs: ["scan"]
+    gate:
+      require_stages: ["scan"]
+  - name: "publish"
+    kind: "publish"
+    needs: ["gate"]
+    when:
+      events: ["push", "manual"]
+    publish:
+      tags: ["latest"]
