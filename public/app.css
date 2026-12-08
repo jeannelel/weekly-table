@@ -880,3 +880,16 @@ body.edragging, body.edragging * { cursor: grabbing !important; -webkit-user-sel
 .ephoto .btn.glassbtn:hover { background: #FFF; }
 .ephoto .btn.glassbtn.danger { color: var(--accent-2); }
 #eExtras:empty { display: none; }
+
+/* Share a recipe with a link */
+#shareSheet { --w: 480px; }
+.shcard { display: flex; align-items: center; gap: 14px; padding: 10px; border-radius: 20px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); text-decoration: none; color: inherit; transition: background-color .15s var(--ease); }
+.shcard[href]:hover { background: var(--surface-3); }
+.shpic { position: relative; width: 76px; height: 76px; border-radius: 14px; overflow: hidden; flex: none; background: var(--surface-3); }
+.shpic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shtxt { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.shtxt b { font-family: var(--f-display); font-variation-settings: "SOFT" 100; font-weight: 600; font-size: 19px; line-height: 1.15; letter-spacing: -.01em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.shtxt > span { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 13.5px; font-weight: 700; color: var(--ink-3); }
+.shtxt > span .u { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shtxt > span svg.i { width: 14px; height: 14px; }
+.shnote { margin: 0; color: var(--ink-2); font-size: 15px; }

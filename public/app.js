@@ -191,6 +191,7 @@
   async function loadRecipes() {
     try { recipes = (await call("GET", "/api/recipes")).recipes; loadedRecipes = true; } catch (e) { console.error(e); }
     renderRecipes(); renderWeek(); if (view === "shop") renderShop();
+    openPending();
   }
   async function loadShared() {
     try { shared = (await call("GET", "/api/shared")).recipes.filter((r) => !r.mine); } catch (e) { console.error(e); }
@@ -252,7 +253,19 @@
   function route() {
     let h = location.hash.slice(1);
     if (h === "shared" || h === "everyone") { scope = "everyone"; h = "recipes"; }
+    // #recipe=<id> (from a shared recipe page): the recipe box, with that recipe open.
+    const rm = /^recipe=([A-Za-z0-9_-]{1,64})$/.exec(h);
+    if (rm) { openWhenLoaded = rm[1]; h = "recipes"; history.replaceState(null, "", location.pathname + "#recipes"); }
     setView(VIEWS.includes(h) ? h : "week");
+    openPending();
+  }
+  let openWhenLoaded = "";
+  function openPending() {
+    if (!openWhenLoaded || !user || !loadedRecipes) return;
+    const id = openWhenLoaded;
+    if (!recipes.some((r) => r.id === id)) { if (recipes.length) openWhenLoaded = ""; return; }
+    openWhenLoaded = "";
+    openDetail({ kind: "mine", id });
   }
   function setView(v) {
     const apply = () => {
@@ -698,10 +711,12 @@
     const site = $("#dSite"); site.hidden = !url;
     if (url) { site.href = url; site.innerHTML = `${esc(siteOf(url))}${icon("external")}`; }
     const ext = url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${icon("external")}Original</a>` : "";
+    // Only a recipe in the family's own box can be shared with a link.
+    const shareBtn = recipe && !recipe.ownerId ? `<button type="button" class="btn" data-dshare>${icon("share")}Share</button>` : "";
     $("#dActs").innerHTML = meal
-      ? `<button type="button" class="btn ${meal.cooked ? "herb" : "primary"}" data-dcook aria-pressed="${!!meal.cooked}">${icon("check")}${meal.cooked ? "Cooked" : "Mark as cooked"}</button>${ext}<button type="button" class="btn ghost" data-dedit>${icon("edit")}Edit</button>`
+      ? `<button type="button" class="btn ${meal.cooked ? "herb" : "primary"}" data-dcook aria-pressed="${!!meal.cooked}">${icon("check")}${meal.cooked ? "Cooked" : "Mark as cooked"}</button>${ext}${shareBtn}<button type="button" class="btn ghost" data-dedit>${icon("edit")}Edit</button>`
       : sheetCtx.kind === "mine"
-        ? `<button type="button" class="btn primary" data-dplan>${icon("calplus")}Plan it</button>${ext}<button type="button" class="btn ghost" data-dedit>${icon("edit")}Edit</button>`
+        ? `<button type="button" class="btn primary" data-dplan>${icon("calplus")}Plan it</button>${ext}${shareBtn}<button type="button" class="btn ghost" data-dedit>${icon("edit")}Edit</button>`
         : `<button type="button" class="btn primary" data-dplan>${icon("calplus")}Plan it</button><button type="button" class="btn" data-dcopy>${icon("plus")}Add to my box</button>${ext}`;
     $("#dMove").hidden = !meal;
     if (meal) {
@@ -808,10 +823,11 @@
     if (e.target.id === "wakeT") setWake(e.target.checked);
   });
   detail.addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-face],[data-dcook],[data-dedit],[data-redit],[data-dplan],[data-dcopy],[data-move],[data-rtab],[data-untick],[data-step],[data-scale],#dKidsSetup"); if (!t) return;
+    const t = e.target.closest("[data-face],[data-dcook],[data-dedit],[data-redit],[data-dplan],[data-dcopy],[data-dshare],[data-move],[data-rtab],[data-untick],[data-step],[data-scale],#dKidsSetup"); if (!t) return;
     const d = sheetData(); if (!d) return;
     const ds = t.dataset;
     if (ds.face !== undefined) return setRating(ds.key, ds.kid, Number(ds.face), d.title);
+    if (ds.dshare !== undefined) return openShare(d.recipe);
     if (ds.scale !== undefined) {
       const dir = Number(ds.scale);
       if (!dir) { scale.n = scale.base; scale.mult = 1; }
@@ -853,6 +869,64 @@
     await loadRecipes();
     return d.recipe;
   }
+
+  // ---------- sharing one recipe with a link (/s/<token>) ----------
+  // The link opens the recipe full screen for anyone; they can save a copy to their own box.
+  const shareSheet = $("#shareSheet");
+  let shareFor = null;
+  const shareUrl = (token) => `${location.origin}/s/${token}`;
+  function drawShare() {
+    const r = shareFor, ready = !!r?.shareToken;
+    const card = $("#shCard");
+    if (ready) card.href = shareUrl(r.shareToken); else card.removeAttribute("href");
+    $("#shUrlText").innerHTML = ready ? `<span class="u">${esc(shareUrl(r.shareToken).replace(/^https?:\/\//, ""))}</span>${icon("external")}` : "Making a link…";
+    $("#shNative").hidden = !navigator.share;
+    $("#shCopy").classList.toggle("primary", !navigator.share);
+    for (const b of [$("#shNative"), $("#shCopy")]) b.disabled = !ready;
+    $("#shStopRow").hidden = !ready;
+  }
+  async function openShare(r) {
+    if (!r || r.ownerId) return;
+    shareFor = r;
+    $("#shPic").innerHTML = r.hasImage ? imgTag(imgSrc(r), false) : ph(r.title);
+    $("#shName").textContent = r.title;
+    $("#shCopy").innerHTML = `${icon("copy")}Copy link`;
+    drawShare();
+    openSheet(shareSheet);
+    if (r.shareToken) return;
+    try {
+      const d = await call("POST", `/api/recipes/${encodeURIComponent(r.id)}/share`);
+      r.shareToken = d.token;
+      const same = recipes.find((x) => x.id === r.id); if (same) same.shareToken = d.token;
+    } catch (e) { toast(e.message); closeSheet(shareSheet); return; }
+    if (shareFor === r) drawShare();
+  }
+  $("#shNative").addEventListener("click", async () => {
+    const r = shareFor; if (!r?.shareToken) return;
+    try { await navigator.share({ title: r.title, url: shareUrl(r.shareToken) }); closeSheet(shareSheet); }
+    catch (e) { if (e.name !== "AbortError") toast("Couldn't open sharing here. Copy the link instead."); }
+  });
+  $("#shCopy").addEventListener("click", async () => {
+    const r = shareFor; if (!r?.shareToken) return;
+    const url = shareUrl(r.shareToken);
+    try { await navigator.clipboard.writeText(url); }
+    catch { const ta = Object.assign(document.createElement("textarea"), { value: url }); shareSheet.append(ta); ta.select(); try { document.execCommand("copy"); } catch {} ta.remove(); }
+    haptic();
+    $("#shCopy").innerHTML = `${icon("check")}Copied`;
+    toast("Link copied. Paste it in a message.");
+    setTimeout(() => { if (shareFor === r) $("#shCopy").innerHTML = `${icon("copy")}Copy link`; }, 2200);
+  });
+  $("#shStop").addEventListener("click", async () => {
+    const r = shareFor; if (!r?.shareToken) return;
+    if (!(await confirmSheet("Stop sharing this recipe?", "The link stops working for everyone who has it. You can share the recipe again later, with a new link.", "Stop sharing"))) return;
+    try {
+      await call("DELETE", `/api/recipes/${encodeURIComponent(r.id)}/share`);
+      r.shareToken = "";
+      const same = recipes.find((x) => x.id === r.id); if (same) same.shareToken = "";
+      closeSheet(shareSheet); toast("The link is turned off");
+    } catch (e) { toast(e.message); }
+  });
+  shareSheet.addEventListener("close", () => { shareFor = null; });
 
   // ---------- add or edit a meal ----------
   const addSheet = $("#addSheet");
@@ -2132,6 +2206,7 @@
     $("#aPass").autocomplete = m === "signup" ? "new-password" : "current-password";
     $("#aEmail").autocomplete = m === "signup" ? "email" : "username webauthn"; // "webauthn": passkeys show up in its suggestions
     $("#authErr").hidden = true;
+    if (saveInfo && !pendingJoin()) $("#joinNote").textContent = saveNoteText();
     pkArm();
   }
   $("#landing").addEventListener("click", (e) => { if (e.target.id === "toSignUp") setMode("signup"); if (e.target.id === "toSignIn") setMode("signin"); });
@@ -2182,6 +2257,7 @@
     view = ""; route();
     loadRecipes(); loadWeek(); loadShared(); loadRatings();
     loadFamily().then(offerJoin);
+    takeSave();
   }
   function showSignedOut() {
     for (const d of $$("dialog[open]")) d.close();
@@ -2203,7 +2279,7 @@
   // Signed out: say who invited them, and start on "create an account".
   async function showJoinNote() {
     const token = pendingJoin(), note = $("#joinNote");
-    if (!token) { note.hidden = true; return; }
+    if (!token) { note.hidden = true; return showSaveNote(); }
     try {
       const info = await call("POST", "/api/join-info", { token });
       if (user) return;
@@ -2225,6 +2301,44 @@
     if (!(await confirmSheet(`Join ${info.family}?`, text, "Join"))) return;
     try { const d = await call("POST", "/api/join", { token }); showSignedIn(d.user); toast(`Welcome to ${info.family}`); }
     catch (e) { toast(e.message); }
+  }
+
+  // ---------- saving a recipe someone shared (the page /s/<token> sends people to #save=<token>) ----------
+  // Signed out: the sign-up screen says which recipe is waiting. Once signed in (or signed up), it's saved
+  // to their box and opened.
+  const SAVE_KEY = "wt-save";
+  let saveMemo = "", saveInfo = null;
+  const pendingSave = () => { try { return sessionStorage.getItem(SAVE_KEY) || saveMemo; } catch { return saveMemo; } };
+  const clearSave = () => { saveMemo = ""; saveInfo = null; try { sessionStorage.removeItem(SAVE_KEY); } catch {} };
+  const saveFromLink = /^#save=([A-Za-z0-9_-]{10,40})(&signin)?$/.exec(location.hash);
+  if (saveFromLink) {
+    saveMemo = saveFromLink[1];
+    try { sessionStorage.setItem(SAVE_KEY, saveMemo); } catch {}
+    history.replaceState(null, "", location.pathname + "#recipes");
+  }
+  const saveNoteText = () => `${mode === "signup" ? "Create a free account" : "Sign in"} and “${saveInfo.title}” goes straight into your recipe box.`;
+  async function showSaveNote() {
+    const token = pendingSave(), note = $("#joinNote"); if (!token) return;
+    try {
+      saveInfo = await call("GET", `/api/s/${encodeURIComponent(token)}`);
+      if (user) return;
+      setMode(saveFromLink?.[2] ? "signin" : "signup");
+      note.textContent = saveNoteText(); note.hidden = false;
+      // On a phone the form sits below the welcome text: they came to sign up, so bring it into view.
+      if (phoneMQ.matches) setTimeout(() => $(".authcard").scrollIntoView({ behavior: reduced.matches ? "auto" : "smooth", block: "start" }), 250);
+    } catch (e) { clearSave(); note.textContent = e.message; note.hidden = false; }
+  }
+  async function takeSave() {
+    const token = pendingSave(); if (!token || !user) return;
+    clearSave();
+    try {
+      const d = await call("POST", `/api/s/${encodeURIComponent(token)}/save`);
+      await loadRecipes();
+      if (view !== "recipes") location.hash = "#recipes";
+      openDetail({ kind: "mine", id: d.recipe.id });
+      haptic();
+      toast(d.already ? "It's already in your recipe box" : "Saved to your recipe box");
+    } catch (e) { toast(e.message); }
   }
 
   // ---------- staying in step with the rest of the family ----------
@@ -2256,7 +2370,7 @@
       });
   } else call("GET", "/api/me").then((d) => { mailOn = !!d.mail; pkOrigin = d.passkeys || ""; d.user ? showSignedIn(d.user) : showSignedOut(); }).catch(showSignedOut);
   // Opening a sign-in link in a tab that already shows the app only changes the #, so start fresh.
-  window.addEventListener("hashchange", () => { if (/^#(signin|join)=/.test(location.hash)) location.reload(); });
+  window.addEventListener("hashchange", () => { if (/^#(signin|join|save)=/.test(location.hash)) location.reload(); });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
     window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
   }

@@ -500,6 +500,24 @@
   </div>
 </dialog>
 
+<!-- Share a recipe with a link -->
+<dialog class="sheet" id="shareSheet" aria-labelledby="shTitle">
+  <div class="scrim" data-close></div>
+  <div class="panel">
+    <div class="grab"></div>
+    <div class="phd"><h2 id="shTitle">Share this recipe</h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
+    <div class="pbd">
+      <a class="shcard" id="shCard" target="_blank" rel="noopener">
+        <span class="shpic" id="shPic"></span>
+        <span class="shtxt"><b id="shName"></b><span id="shUrlText"></span></span>
+      </a>
+      <p class="shnote">Anyone with the link sees this recipe full screen, and can save a copy to their own Weekly Table. They don't see your week or the kids' ratings.</p>
+      <p class="hint" id="shStopRow" hidden>Changed your mind? <button type="button" class="linkbtn" id="shStop">Stop sharing this link</button></p>
+    </div>
+    <div class="pft"><span class="spacer"></span><button type="button" class="btn" id="shCopy">Copy link</button><button type="button" class="btn primary" id="shNative"><span data-icon="share"></span>Share…</button></div>
+  </div>
+</dialog>
+
 <!-- Are you sure? -->
 <dialog class="sheet" id="confirm" aria-labelledby="cTitle">
   <div class="scrim" data-close></div>

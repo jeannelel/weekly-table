@@ -266,6 +266,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, token_hash TEX
   created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`);
 // The shopping list's ticks, shared by the family, so whoever shops sees what is already in the trolley.
 db.exec("CREATE TABLE IF NOT EXISTS shop_ticks (family_id TEXT NOT NULL, week TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY (family_id, week, item))");
+// Share links: /s/<token> shows one recipe to anyone who has the link, made when someone taps Share.
+// One link per recipe; turning it off deletes the row, and sharing again makes a new token.
+db.exec(`CREATE TABLE IF NOT EXISTS share_links (token TEXT PRIMARY KEY, family_id TEXT NOT NULL, recipe_id TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, UNIQUE (family_id, recipe_id))`);
 function familyNameFor(name) { const first = String(name || "").trim().split(/\s+/)[0]; return first ? `${first}'s family` : "My family"; }
 db.exec("BEGIN");
 for (const u of db.prepare("SELECT id, name, kids, created_at FROM users WHERE family_id = ''").all()) {
@@ -308,7 +312,8 @@ function mergeFamily(from, to) {
   }
   db.prepare("DELETE FROM ratings WHERE user_id = ?").run(from);
   db.prepare("UPDATE OR IGNORE shop_ticks SET family_id = ? WHERE family_id = ?").run(to, from);
-  for (const t of ["shop_ticks", "invites"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(from);
+  db.prepare("UPDATE OR IGNORE share_links SET family_id = ? WHERE family_id = ?").run(to, from); // links already sent keep working
+  for (const t of ["shop_ticks", "invites", "share_links"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(from);
   db.prepare("DELETE FROM families WHERE id = ?").run(from);
 }
 function moveImages(from, to) {
@@ -337,7 +342,7 @@ function moveToFamily(u, toFid) {
 // Delete a whole family and everything in it (its last member deleted their account).
 function deleteFamilyData(fid) {
   for (const t of ["meals", "recipes", "ratings"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(fid);
-  for (const t of ["shop_ticks", "invites"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(fid);
+  for (const t of ["shop_ticks", "invites", "share_links"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(fid);
   db.prepare("DELETE FROM families WHERE id = ?").run(fid);
   try { fs.rmSync(path.join(IMG_DIR, fid), { recursive: true, force: true }); } catch {}
 }
@@ -740,7 +745,34 @@ async function api(req, res, url, user) {
   if (p === "/api/recipes" && m === "GET") {
     if (!need()) return;
     const names = Object.fromEntries(membersOf(user.fid).map((u) => [u.id, u.name || u.email.split("@")[0]]));
-    return json(res, 200, { recipes: db.prepare("SELECT * FROM recipes WHERE user_id = ?").all(user.fid).map((r) => ({ ...recipeOut(r), addedBy: names[r.added_by] || "" })) });
+    const links = Object.fromEntries(db.prepare("SELECT recipe_id, token FROM share_links WHERE family_id = ?").all(user.fid).map((l) => [l.recipe_id, l.token]));
+    return json(res, 200, { recipes: db.prepare("SELECT * FROM recipes WHERE user_id = ?").all(user.fid).map((r) => ({ ...recipeOut(r), addedBy: names[r.added_by] || "", shareToken: links[r.id] || "" })) });
+  }
+  // ---------- sharing one recipe with a link (/s/<token>) ----------
+  if ((mm = /^\/api\/recipes\/([^/]+)\/share$/.exec(p)) && (m === "POST" || m === "DELETE")) {
+    if (!need()) return;
+    const id = safeId(mm[1]); if (!id) return json(res, 400, { error: "Bad id." });
+    if (m === "DELETE") { db.prepare("DELETE FROM share_links WHERE family_id = ? AND recipe_id = ?").run(user.fid, id); return json(res, 200, { ok: true }); }
+    if (!db.prepare("SELECT 1 FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id)) return json(res, 404, { error: "Save the recipe first." });
+    let link = db.prepare("SELECT token FROM share_links WHERE family_id = ? AND recipe_id = ?").get(user.fid, id);
+    if (!link) {
+      link = { token: newId(12) };
+      db.prepare("INSERT INTO share_links (token, family_id, recipe_id, created_by, created_at) VALUES (?, ?, ?, ?, ?)").run(link.token, user.fid, id, user.id, Date.now());
+    }
+    return json(res, 200, { token: link.token });
+  }
+  if ((mm = /^\/api\/s\/([A-Za-z0-9_-]{10,40})(\/save)?$/.exec(p))) {
+    const link = shareLink(mm[1]);
+    if (!link) return json(res, 404, { error: "This recipe isn't shared any more. Ask for a new link." });
+    // Public, like the page itself: what the sign-up screen says about the recipe waiting to be saved.
+    if (!mm[2] && m === "GET") return json(res, 200, { title: link.recipe.title, by: link.by });
+    if (mm[2] && m === "POST") {
+      if (!need()) return;
+      const mine = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, link.recipe.id);
+      // Already in the box (their own family shared it, or they saved it before): keep their copy as it is.
+      if (mine) return json(res, 200, { recipe: recipeOut(mine), already: true });
+      return json(res, 200, { recipe: copyRecipe(user, link.family_id, link.recipe), already: false });
+    }
   }
   if ((mm = /^\/api\/recipes\/([^/]+)$/.exec(p))) {
     if (!need()) return;
@@ -774,7 +806,11 @@ async function api(req, res, url, user) {
       if (later) enrichLater(user.fid, id, url);
       return json(res, 200, { ok: true, hasImage: !!imageFile, reading: later });
     }
-    if (m === "DELETE") { db.prepare("DELETE FROM recipes WHERE user_id = ? AND id = ?").run(user.fid, id); removeImage(user.fid, id); return json(res, 200, { ok: true }); }
+    if (m === "DELETE") {
+      db.prepare("DELETE FROM recipes WHERE user_id = ? AND id = ?").run(user.fid, id);
+      db.prepare("DELETE FROM share_links WHERE family_id = ? AND recipe_id = ?").run(user.fid, id);
+      removeImage(user.fid, id); return json(res, 200, { ok: true });
+    }
   }
   if (p === "/api/tokens" && m === "GET") {
     if (!need()) return;
@@ -815,22 +851,7 @@ async function api(req, res, url, user) {
       res.writeHead(200, { "Content-Type": MIME["." + path.extname(full).slice(1)] || "image/jpeg", "Cache-Control": "private, max-age=86400" });
       return fs.createReadStream(full).pipe(res);
     }
-    if (mm[3] === "copy" && m === "POST") {
-      // Copy the recipe, text and picture included, into the current user's own box.
-      const mine = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id);
-      let imageFile = mine?.image_file || "";
-      const src = imagePath(ownerId, row.image_file);
-      if (src && !imageFile) {
-        if (src.startsWith(DEMO_IMG_DIR)) imageFile = row.image_file; // demo pictures are shared from the app itself, no copy needed
-        else try { const dir = path.join(IMG_DIR, user.fid); fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(src, path.join(dir, row.image_file)); imageFile = row.image_file; } catch {}
-      }
-      db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared, added_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-        ON CONFLICT(user_id, id) DO UPDATE SET copy_text = CASE WHEN excluded.copy_text != '' THEN excluded.copy_text ELSE recipes.copy_text END,
-        image_url = CASE WHEN recipes.image_file = '' THEN excluded.image_url ELSE recipes.image_url END, image_file = CASE WHEN recipes.image_file = '' THEN excluded.image_file ELSE recipes.image_file END`)
-        .run(user.fid, id, row.title, row.url, row.site, "", row.copy_text, Date.now(), 0, 0, row.image_url, imageFile, user.id);
-      return json(res, 200, { recipe: recipeOut(db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id)) });
-    }
+    if (mm[3] === "copy" && m === "POST") return json(res, 200, { recipe: copyRecipe(user, ownerId, row) });
   }
   if ((mm = /^\/api\/recipes\/([^/]+)\/image$/.exec(p)) && (m === "PUT" || m === "DELETE")) {
     if (!need()) return;
@@ -1048,6 +1069,60 @@ async function api(req, res, url, user) {
 }
 const mealOut = (r) => ({ id: r.id, title: r.title, url: r.url, site: r.site, week: r.week, dayIndex: r.day_index, slot: r.slot, notes: r.notes, cooked: !!r.cooked, createdAt: r.created_at });
 const recipeOut = (r) => ({ id: r.id, title: r.title, url: r.url, site: r.site, notes: r.notes, copyText: r.copy_text, addedAt: r.added_at, lastPlanned: r.last_planned, timesPlanned: r.times_planned, imageUrl: r.image_url || "", hasImage: !!r.image_file, shared: !!r.shared });
+
+// Copy a recipe from another family's box into this person's own, text and picture included.
+// The family's own notes stay behind; the copy isn't offered to everyone else until they say so.
+function copyRecipe(user, ownerId, row) {
+  const id = row.id;
+  const mine = db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id);
+  let imageFile = mine?.image_file || "";
+  const src = imagePath(ownerId, row.image_file);
+  if (src && !imageFile) {
+    // Demo pictures are served from the app itself, so another demo copy can point at them; anyone else gets the file.
+    if (src.startsWith(DEMO_IMG_DIR) && (isDemoId(user.fid) || isDemoFriend(user.fid))) imageFile = row.image_file;
+    else try { const dir = path.join(IMG_DIR, user.fid); fs.mkdirSync(dir, { recursive: true }); fs.copyFileSync(src, path.join(dir, row.image_file)); imageFile = row.image_file; } catch {}
+  }
+  db.prepare(`INSERT INTO recipes (user_id, id, title, url, site, notes, copy_text, added_at, last_planned, times_planned, image_url, image_file, shared, added_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    ON CONFLICT(user_id, id) DO UPDATE SET copy_text = CASE WHEN excluded.copy_text != '' THEN excluded.copy_text ELSE recipes.copy_text END,
+    image_url = CASE WHEN recipes.image_file = '' THEN excluded.image_url ELSE recipes.image_url END, image_file = CASE WHEN recipes.image_file = '' THEN excluded.image_file ELSE recipes.image_file END`)
+    .run(user.fid, id, row.title, row.url, row.site, "", row.copy_text, Date.now(), 0, 0, row.image_url, imageFile, user.id);
+  return recipeOut(db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(user.fid, id));
+}
+
+// ---------- share links: /s/<token> ----------
+const SharePage = require("./lib/share-page.js");
+// The page renders other people's recipe text for anyone, so it runs no inline script and loads nothing from elsewhere but fonts.
+const SHARE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+function shareLink(token) {
+  const l = db.prepare("SELECT * FROM share_links WHERE token = ?").get(String(token || ""));
+  const recipe = l && db.prepare("SELECT * FROM recipes WHERE user_id = ? AND id = ?").get(l.family_id, l.recipe_id);
+  if (!recipe) return null;
+  // Only the first name of whoever shared it, never their email.
+  const by = String(db.prepare("SELECT name FROM users WHERE id = ?").get(l.created_by)?.name || "").trim().split(/\s+/)[0] || "";
+  return { ...l, recipe, by };
+}
+function sharePage(req, res, token, wantImage) {
+  const link = shareLink(token);
+  if (wantImage) {
+    const full = link ? imagePath(link.family_id, link.recipe.image_file) : "";
+    if (!full) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "Content-Type": MIME["." + path.extname(full).slice(1)] || "image/jpeg", "Cache-Control": "public, max-age=3600" });
+    if (req.method === "HEAD") return res.end();
+    return fs.createReadStream(full).pipe(res);
+  }
+  const viewer = currentUser(req, res);
+  const own = !!(viewer && link && viewer.fid === link.family_id);
+  const inBox = own || !!(viewer && link && db.prepare("SELECT 1 FROM recipes WHERE user_id = ? AND id = ?").get(viewer.fid, link.recipe.id));
+  // Link previews need full addresses: PUBLIC_URL in production, never the request's Host header.
+  const site = MAIL.site || `http://localhost:${PORT}`;
+  const html = link ? SharePage.render({ token, recipe: link.recipe, by: link.by, viewer, inBox, own, site }) : SharePage.gone({ viewer });
+  const headers = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-cache", Vary: "Cookie, Accept-Encoding", "Content-Security-Policy": SHARE_CSP, "X-Robots-Tag": "noindex" };
+  let body = Buffer.from(html);
+  if (/\bgzip\b/.test(req.headers["accept-encoding"] || "")) { body = zlib.gzipSync(body); headers["Content-Encoding"] = "gzip"; }
+  res.writeHead(link ? 200 : 404, { ...headers, "Content-Length": body.length });
+  res.end(req.method === "HEAD" ? undefined : body);
+}
 
 // ---------- static ----------
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json" };
@@ -1329,7 +1404,7 @@ function imagePath(userId, file) {
 }
 function dropUser(id) {
   for (const t of ["meals", "recipes", "ratings", "api_tokens", "sessions", "login_links", "passkeys"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
-  for (const t of ["shop_ticks", "invites"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(id);
+  for (const t of ["shop_ticks", "invites", "share_links"]) db.prepare(`DELETE FROM ${t} WHERE family_id = ?`).run(id);
   db.prepare("DELETE FROM families WHERE id = ?").run(id);
   db.prepare("DELETE FROM users WHERE id = ?").run(id);
   try { fs.rmSync(path.join(IMG_DIR, id), { recursive: true, force: true }); } catch {}
@@ -1428,7 +1503,7 @@ function buildBackup() {
     const copy = new DatabaseSync(tmp);
     copy.exec("DELETE FROM sessions; DELETE FROM login_links; DELETE FROM invites;");
     for (const t of ["meals", "recipes", "ratings", "api_tokens"]) copy.exec(`DELETE FROM ${t} WHERE ${DEMO_ROWS("user_id")}`);
-    copy.exec(`DELETE FROM shop_ticks WHERE ${DEMO_ROWS("family_id")}; DELETE FROM families WHERE ${DEMO_ROWS("id")};`);
+    copy.exec(`DELETE FROM shop_ticks WHERE ${DEMO_ROWS("family_id")}; DELETE FROM share_links WHERE ${DEMO_ROWS("family_id")}; DELETE FROM families WHERE ${DEMO_ROWS("id")};`);
     copy.exec(`DELETE FROM users WHERE ${DEMO_ROWS("id")}; VACUUM;`);
     copy.close();
     const now = Date.now();
@@ -1473,6 +1548,11 @@ http.createServer(async (req, res) => {
     return;
   }
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405); return res.end(); }
+  const share = /^\/s\/([A-Za-z0-9_-]{10,40})(\/image)?\/?$/.exec(url.pathname);
+  if (share) {
+    try { return sharePage(req, res, share[1], !!share[2]); }
+    catch (e) { console.error(e); if (!res.headersSent) { res.writeHead(500, { "Content-Type": "text/plain" }); res.end("Something went wrong. Please try again."); } return; }
+  }
   serveStatic(req, res, url.pathname);
 }).listen(PORT, () => {
   console.log(`The Weekly Table listening on :${PORT}, data in ${DATA_DIR}`);

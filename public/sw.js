@@ -1,6 +1,6 @@
 // The Weekly Table: lets the app open from the home screen, and still show itself without signal.
 // Always asks the server first, so a new version appears straight away; saved copies are only a fallback.
-const CACHE = "wt-v4";
+const CACHE = "wt-v5";
 const SHELL = ["/", "/app.css", "/recipe-text.js", "/app.js", "/manifest.webmanifest", "/icons/favicon.svg", "/icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {
@@ -15,7 +15,8 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   if (url.origin === self.location.origin) {
     // Your meals, recipes and pictures always come live from the server.
-    if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/backup.tar" || url.pathname === "/sw.js") return;
+    // Shared recipe pages (/s/...) too: they are their own page, never the app's saved copy of "/".
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/s/") || url.pathname === "/mcp" || url.pathname === "/backup.tar" || url.pathname === "/sw.js") return;
     const key = req.mode === "navigate" ? "/" : req;
     e.respondWith(
       fetch(req)

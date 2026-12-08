@@ -1,0 +1,118 @@
+/* The shared recipe page (/s/<token>): one recipe, full screen, for anyone with the link. Builds on app.css. */
+.sharepage { background: var(--bg); }
+
+/* Top bar, floating over the photo */
+.stop { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: calc(16px + var(--safe-t)) 20px 0; pointer-events: none; }
+.stop > * { pointer-events: auto; }
+.stop .logo { font-size: 20px; padding: 11px 17px 12px; border-radius: 999px; background: rgba(255, 255, 255, .88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 2px 12px rgba(0, 0, 0, .14); color: var(--ink); }
+.stop .iconbtn { width: 44px; height: 44px; }
+
+/* The photo, edge to edge, with the title on it */
+.shero { position: relative; height: min(76vh, 800px); min-height: 440px; overflow: hidden; background: #2B2231; display: flex; align-items: flex-end; }
+.shero > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; animation: shzoom 1s var(--ease) both; }
+.shero::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(24, 14, 28, .34) 0%, rgba(24, 14, 28, 0) 24%, rgba(24, 14, 28, 0) 40%, rgba(24, 14, 28, .74) 100%); }
+.shhead { position: relative; z-index: 2; width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 32px 68px; color: #FFF; }
+.shhead .eyebrow { color: #FFF; opacity: .94; text-shadow: 0 1px 10px rgba(0, 0, 0, .4); margin-bottom: 12px; }
+.stitle { font-family: var(--f-display); font-variation-settings: "SOFT" 100; font-weight: 600; font-size: clamp(40px, 6.6vw, 80px); line-height: .98; letter-spacing: -.032em; max-width: 17ch; text-shadow: 0 2px 30px rgba(0, 0, 0, .3); overflow-wrap: anywhere; }
+.ssite { display: inline-flex; align-items: center; gap: 7px; margin-top: 16px; font-weight: 800; font-size: 15px; color: rgba(255, 255, 255, .92); text-decoration: none; text-shadow: 0 1px 8px rgba(0, 0, 0, .35); }
+.ssite:hover { color: #FFF; text-decoration: underline; text-underline-offset: 3px; }
+.ssite svg.i { width: 16px; height: 16px; }
+.shero.nopic { height: auto; min-height: 0; padding-top: calc(120px + var(--safe-t)); background: linear-gradient(140deg, hsl(var(--h, 150) 58% 93%), hsl(calc(var(--h, 150) + 25) 62% 85%)); }
+.shero.nopic::after { display: none; }
+.shero.nopic .shhead { color: var(--ink); }
+.shero.nopic .eyebrow { color: var(--accent-2); text-shadow: none; opacity: 1; }
+.shero.nopic .stitle { text-shadow: none; }
+.shero.nopic .ssite { color: var(--ink-2); text-shadow: none; }
+.sdeco { position: absolute; right: max(4vw, 20px); bottom: -30px; width: clamp(180px, 26vw, 320px); opacity: .9; transform: rotate(-8deg); }
+.sdeco svg { width: 100%; height: auto; display: block; }
+@keyframes shzoom { from { transform: scale(1.05); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* The recipe card, overlapping the photo */
+.sbody { position: relative; z-index: 3; max-width: 1120px; margin: -36px auto 0; padding: 0 20px 48px; }
+.scard { background: var(--surface); border-radius: 30px; box-shadow: var(--sh-2); padding: 30px 36px 40px; display: flex; flex-direction: column; gap: 28px; }
+.sbar { display: flex; align-items: center; justify-content: space-between; gap: 18px 28px; flex-wrap: wrap; }
+.sbar .facts { flex: 1 1 auto; }
+.savebox { display: flex; align-items: center; justify-content: flex-end; gap: 8px 14px; flex-wrap: wrap; margin-left: auto; }
+.savebox .shint { flex-basis: 100%; text-align: right; }
+.sstate { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-weight: 800; color: var(--herb-2); }
+.sstate svg.i { width: 22px; height: 22px; padding: 3px; border-radius: 50%; background: var(--herb); color: #FFF; stroke-width: 3; }
+.shint { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink-3); }
+.shint a { color: var(--accent-2); font-weight: 800; text-underline-offset: 3px; }
+.sintro { margin: 0; font-size: 18px; line-height: 1.6; color: var(--ink-2); max-width: 68ch; }
+
+.srecipe { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr); gap: 44px; align-items: start; border-top: 1px solid var(--line); padding-top: 28px; }
+.srecipe.one { grid-template-columns: minmax(0, 1fr); max-width: 720px; }
+.srecipe .rings { position: sticky; top: 20px; }
+.shd { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; min-height: 32px; flex-wrap: wrap; }
+.sh2 { font-family: var(--f-display); font-variation-settings: "SOFT" 100; font-weight: 600; font-size: 26px; letter-spacing: -.015em; line-height: 1.1; display: flex; align-items: baseline; gap: 10px; }
+.sh2 .n { font-family: var(--f-body); font-size: 14px; font-weight: 800; color: var(--ink-3); }
+.extra .sh2 { font-size: 22px; margin-bottom: 10px; }
+.srecipe .ings .tick span, .srecipe .method li span { font-size: 16.5px; }
+.srecipe .method li span { line-height: 1.6; }
+.scard > .extra { border-top: 1px solid var(--line); padding-top: 24px; max-width: 76ch; }
+.sorig { border-top: 1px solid var(--line); padding-top: 26px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+.sorig p { margin: 0; font-size: 17px; color: var(--ink-2); }
+
+/* Signed out: what The Weekly Table is, and the way in */
+.spromo { max-width: 1120px; margin: 0 auto; padding: 8px 20px 40px; }
+.spin { position: relative; overflow: hidden; border-radius: 30px; padding: 44px 44px 46px; background: linear-gradient(130deg, #FDEBF1 0%, #FFF6E2 48%, #E2F4E8 100%); display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 40px; align-items: center; }
+.spin .logo { font-size: 22px; display: inline-block; margin-bottom: 18px; }
+.spin h2 { font-family: var(--f-display); font-variation-settings: "SOFT" 100; font-weight: 600; font-size: clamp(30px, 3.8vw, 44px); line-height: 1.02; letter-spacing: -.03em; margin-bottom: 22px; }
+.spin h2 em { font-style: italic; font-weight: 400; color: var(--accent); }
+.spin .perks .pi svg.i { width: 22px; height: 22px; }
+.pcta { background: rgba(255, 255, 255, .92); border-radius: 24px; padding: 26px 24px; box-shadow: var(--sh-2); display: flex; flex-direction: column; gap: 14px; }
+.pbig { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.4; }
+.pcta .shint { text-align: center; }
+.sfoot { text-align: center; padding: 8px 20px calc(40px + var(--safe-b)); }
+.sfoot a { display: inline-flex; align-items: center; gap: 4px; font-weight: 800; font-size: 14.5px; color: var(--ink-3); text-decoration: none; }
+.sfoot a:hover { color: var(--accent-2); }
+.sfoot svg.i { width: 16px; height: 16px; }
+
+/* Phones: a bar at the bottom keeps "save it" in reach once the first button scrolls away */
+.sdock { position: fixed; left: 12px; right: 12px; bottom: calc(12px + var(--safe-b)); z-index: 20; display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 18px; border-radius: 22px; background: rgba(255, 255, 255, .95); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); box-shadow: var(--sh-3); transform: translateY(calc(100% + 30px)); transition: transform .42s var(--ease-sheet); }
+.sdock.show { transform: none; }
+.sdock p { flex: 1; margin: 0; font-weight: 800; font-size: 14.5px; line-height: 1.3; }
+.sharepage .toast { bottom: calc(24px + var(--safe-b)); }
+.sharepage.docked .toast { bottom: calc(96px + var(--safe-b)); }
+
+/* The link was turned off */
+.sgone { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 18px; padding: 40px 24px; max-width: 560px; margin: 0 auto; }
+.sgone .plate { width: 140px; height: 140px; }
+.sgone h1 { font-family: var(--f-display); font-variation-settings: "SOFT" 100; font-weight: 600; font-size: clamp(30px, 6vw, 42px); line-height: 1.05; letter-spacing: -.025em; }
+.sgone p { margin: 0 0 8px; color: var(--ink-2); font-size: 17px; }
+
+@media (max-width: 899px) {
+  .spin { grid-template-columns: 1fr; padding: 32px 24px; gap: 26px; }
+  .srecipe { gap: 32px; }
+}
+@media (max-width: 759px) {
+  .stop { padding: calc(12px + var(--safe-t)) 14px 0; }
+  .stop .logo { font-size: 18px; padding: 10px 15px 11px; }
+  .shero { height: 64vh; min-height: 380px; }
+  .shero.nopic { padding-top: calc(96px + var(--safe-t)); }
+  .shhead { padding: 0 20px 56px; }
+  .stitle { font-size: clamp(34px, 10vw, 46px); }
+  .sbody { margin-top: -30px; padding: 0 0 8px; }
+  .scard { border-radius: 28px 28px 0 0; box-shadow: none; padding: 24px 20px 32px; gap: 24px; }
+  .sbar { flex-direction: column; align-items: stretch; }
+  .savebox { justify-content: stretch; margin-left: 0; }
+  .savebox .btn { flex: 1; }
+  .savebox .shint { text-align: center; }
+  .sstate { flex-basis: 100%; }
+  .sintro { font-size: 16.5px; }
+  .srecipe { grid-template-columns: 1fr; gap: 30px; padding-top: 24px; }
+  .srecipe .rings { position: static; }
+  .sh2 { font-size: 24px; }
+  .spromo { padding: 0 12px 28px; }
+  .spin { border-radius: 26px; padding: 28px 20px; }
+  .sfoot { padding-bottom: calc(100px + var(--safe-b)); }
+}
+@media (min-width: 760px) { .sdock { display: none; } }
+@media (prefers-reduced-motion: reduce) { .shero > img { animation: none; } .sdock { transition: none; } }
+@media print {
+  .stop, .sdock, .spromo, .sfoot, .savebox, .toast { display: none !important; }
+  .shero { height: 40vh; min-height: 0; }
+  .sbody { margin-top: 0; }
+  .scard { box-shadow: none; padding: 20px 0; }
+  .srecipe .rings { position: static; }
+}
