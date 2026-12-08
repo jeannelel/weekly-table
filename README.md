@@ -4,10 +4,11 @@ A weekly meal planner: paste a recipe link from any site, pick a day, and keep e
 
 - `server.js`: the whole backend (Node 24, built-in SQLite, no dependencies).
 - `public/index.html`: the web app.
+- `.ankra/pipeline.yaml`: the Ankra CI pipeline that tests, builds, scans and publishes the image.
 - `deploy/ankra-stack.yaml`: the Ankra stack that runs it on a cluster.
 
-Every push to `main` builds `ghcr.io/jeannelel/weekly-table`. To roll a new build onto the cluster, put its tag in `deploy/ankra-stack.yaml` and run:
+Every push to `main` runs Ankra CI, which publishes `registry.ankra.cloud/org-2f190f67-bba6-4ff0-acd6-219ba783d9f8/weekly-table:sha-<first 7 of the commit>`. The cluster pulls it with the `weekly-table-registry-pull` login from Ankra's vault. To roll a new build onto the cluster, put its tag in `deploy/ankra-stack.yaml` and run:
 
 ```bash
-ankra cluster apply -f deploy/ankra-stack.yaml --cluster playground-small-81ffe8 --wait
+ankra cluster apply -f deploy/ankra-stack.yaml --cluster playground-0f7706 --wait
 ```

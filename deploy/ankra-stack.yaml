@@ -52,12 +52,31 @@ spec:
             stringData:
               SMTP_USER: ${SECRET_SLOT:a7dfff48-b2b2-42bd-9e4a-77761f4882b5}
               SMTP_PASS: ${SECRET_SLOT:658f8d09-01bf-451d-a506-6600794f8f40}
+        # A pull-only login for Ankra's image registry, where Ankra CI publishes the app's image.
+        # It lives in Ankra's vault: only its stand-in is here, sealed with SOPS on delivery.
+        - name: weekly-table-registry-pull
+          parents:
+            - kind: manifest
+              name: weekly-table-namespace
+          encrypted_paths:
+            - .dockerconfigjson
+          manifest: |
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: weekly-table-registry-pull
+              namespace: weekly-table
+            type: kubernetes.io/dockerconfigjson
+            stringData:
+              .dockerconfigjson: '${SECRET_SLOT:d40bba3a-a3f4-420f-aba2-80dd890c2b3d}'
         - name: weekly-table-app
           parents:
             - kind: manifest
               name: weekly-table-storage
             - kind: manifest
               name: weekly-table-mail
+            - kind: manifest
+              name: weekly-table-registry-pull
           manifest: |
             apiVersion: apps/v1
             kind: Deployment
@@ -82,9 +101,11 @@ spec:
                     runAsUser: 1000
                     runAsGroup: 1000
                     fsGroup: 1000
+                  imagePullSecrets:
+                    - name: weekly-table-registry-pull
                   containers:
                     - name: weekly-table
-                      image: ghcr.io/jeannelel/weekly-table:sha-99d7ef6
+                      image: registry.ankra.cloud/org-2f190f67-bba6-4ff0-acd6-219ba783d9f8/weekly-table:sha-06017ee
                       ports:
                         - name: http
                           containerPort: 8080
