@@ -105,7 +105,7 @@ spec:
                     - name: weekly-table-registry-pull
                   containers:
                     - name: weekly-table
-                      image: registry.ankra.cloud/org-2f190f67-bba6-4ff0-acd6-219ba783d9f8/weekly-table:sha-06017ee
+                      image: registry.ankra.cloud/org-2f190f67-bba6-4ff0-acd6-219ba783d9f8/weekly-table:sha-821a00b
                       ports:
                         - name: http
                           containerPort: 8080
