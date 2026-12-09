@@ -2063,8 +2063,24 @@
   const pkPrep = {};
   const pkUrl = (kind) => (kind === "make" ? "/api/passkeys/register-options" : "/api/passkeys/login-options");
   function pkWarm(kind) {
-    delete pkPrep[kind];
     call("POST", pkUrl(kind)).then((d) => { pkPrep[kind] = { o: d.publicKey, at: Date.now() }; }).catch(() => {});
+  }
+  // Kept fresh while a passkey button is on screen, so a tap never has to wait for one.
+  setInterval(() => {
+    if (document.hidden) return;
+    if (!user && !$("#pkWay").hidden) pkWarm("use");
+    else if (user && $("#pkCard").offsetParent) pkWarm("make");
+  }, 3 * 60e3);
+  // Some browsers (Dia, for one) take the request and never open their passkey box, so the tap would
+  // seem to do nothing. A box that opens takes the focus off the page: no blur means nothing came up.
+  const PK_NOBOX_MAKE = "Nothing popping up? Some browsers, like Dia, can't make passkeys yet. Open The Weekly Table in Safari or Chrome to add one.";
+  const PK_NOBOX_USE = "Nothing popping up? Some browsers, like Dia, can't use passkeys yet. Sign in with your password, or open The Weekly Table in Safari or Chrome.";
+  function pkWatch(onSilent) {
+    let shown = false;
+    const onBlur = () => { shown = true; };
+    addEventListener("blur", onBlur);
+    const timer = setTimeout(() => { if (!shown) onSilent(); }, 4000);
+    return () => { clearTimeout(timer); removeEventListener("blur", onBlur); return !shown; }; // true: no box was seen
   }
   function pkTake(kind) {
     const got = pkPrep[kind]; delete pkPrep[kind];
@@ -2096,22 +2112,28 @@
   async function pkSignIn(fromAutofill) {
     const err = $("#authErr");
     let o = fromAutofill ? null : pkTake("use");
+    const late = !fromAutofill && !o; // had to fetch first: Safari then refuses, as the tap is too long ago
     pkStop();
     const ctl = new AbortController(); pkCtl = ctl;
-    let cred;
+    let cred, stop = () => false;
     try {
       if (!o) o = (await call("POST", pkUrl("use"))).publicKey;
       if (ctl.signal.aborted) return;
+      if (!fromAutofill) stop = pkWatch(() => { if (pkCtl === ctl) { err.textContent = PK_NOBOX_USE; err.hidden = false; } });
       cred = await navigator.credentials.get({ publicKey: { ...o, challenge: unb64u(o.challenge) }, signal: ctl.signal, ...(fromAutofill ? { mediation: "conditional" } : {}) });
     } catch (e) {
+      const noBox = stop();
       if (ctl.signal.aborted || e.name === "AbortError") return;
       if (!fromAutofill) {
-        err.textContent = e.status ? e.message : e.name === "NotAllowedError" ? "No passkey was used. Try again, or sign in with your password." : "Passkeys don't work in this browser. Sign in with your password.";
+        err.textContent = e.status ? e.message
+          : e.name !== "NotAllowedError" ? "Passkeys don't work in this browser. Sign in with your password."
+          : !noBox ? "No passkey was used. Try again, or sign in with your password."
+          : late ? "Ready now. Tap Sign in with a passkey again." : PK_NOBOX_USE;
         err.hidden = false;
         pkArm();
       }
       return;
-    } finally { if (pkCtl === ctl) pkCtl = null; }
+    } finally { stop(); if (pkCtl === ctl) pkCtl = null; }
     if (!cred) return;
     const r = cred.response;
     err.hidden = true;
@@ -2130,20 +2152,34 @@
   $("#pkBtn").addEventListener("click", () => pkSignIn(false));
 
   // Making one: from Family & settings, or when offered once after signing in with a password.
+  let pkMakeCtl = null;
   async function addPasskey() {
-    let o = pkTake("make"), cred;
+    const note = $("#pkNote"); note.hidden = true;
+    // Said under the button in Family & settings, or as a toast when the offer after signing in asked.
+    const say = (msg) => { if ($("#pkCard").offsetParent) { note.textContent = msg; note.hidden = false; } else toast(msg, { label: "OK", run() {} }); };
+    pkMakeCtl?.abort(); // a second tap replaces a request the browser never answered
+    const ctl = new AbortController(); pkMakeCtl = ctl;
+    let o = pkTake("make"), cred, stop = () => false;
+    const late = !o;
     try {
       if (!o) o = (await call("POST", pkUrl("make"))).publicKey;
-      cred = await navigator.credentials.create({ publicKey: {
+      stop = pkWatch(() => { if (pkMakeCtl === ctl) say(PK_NOBOX_MAKE); });
+      cred = await navigator.credentials.create({ signal: ctl.signal, publicKey: {
         ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
         excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: unb64u(c.id) })),
       } });
     } catch (e) {
+      const noBox = stop();
       pkWarm("make");
+      if (ctl.signal.aborted) return;
       if (e.name === "InvalidStateError") return toast("This device already has a passkey for you.");
-      if (e.name === "NotAllowedError" || e.name === "AbortError") return; // cancelled
-      return toast(e.status ? e.message : "This browser couldn't make a passkey. Try Safari or Chrome.");
-    }
+      if (e.name === "NotAllowedError" || e.name === "AbortError") { // cancelled, unless no box ever opened
+        if (noBox) say(late ? "Ready now. Tap Add a passkey again." : PK_NOBOX_MAKE);
+        return;
+      }
+      return say(e.status ? e.message : "This browser couldn't make a passkey. Try Safari or Chrome.");
+    } finally { stop(); if (pkMakeCtl === ctl) pkMakeCtl = null; }
+    note.hidden = true;
     pkWarm("make");
     if (!cred) return;
     try {
