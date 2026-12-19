@@ -17,6 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..700,0..100;1,9..144,300..700,0..100&family=Nunito:wght@400..800&display=swap">
 <link rel="stylesheet" href="/app.css">
+<script src="/i18n.js" defer></script>
 <script src="/recipe-text.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
@@ -25,9 +26,10 @@
 <!-- Signed out -->
 <section class="landing" id="landing" hidden>
   <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+  <label class="langpick" title="Language"><span data-icon="globe"></span><select id="langPick" aria-label="Language"></select></label>
   <div class="lgrid">
     <div class="lcopy">
-      <span class="logo">The Weekly <em>Table</em></span>
+      <span class="logo" translate="no">The Weekly <em>Table</em></span>
       <h1>Dinner, planned. <em>And the kids actually eat it.</em></h1>
       <p class="lead">Plan the week in minutes, keep every recipe you love, and remember which dishes each child enjoys.</p>
       <ul class="perks">
@@ -73,7 +75,7 @@
 <div id="app" hidden>
   <header class="topbar" id="topbar">
     <div class="topin">
-      <a class="logo" href="#week">The Weekly <em>Table</em></a>
+      <a class="logo" href="#week" translate="no">The Weekly <em>Table</em></a>
       <nav class="nav" aria-label="Sections">
         <a href="#week" data-nav="week"><span data-icon="calendar"></span>Week</a>
         <a href="#recipes" data-nav="recipes"><span data-icon="book"></span>Recipes</a>
@@ -87,7 +89,7 @@
   <main class="wrap" id="main">
     <!-- Week -->
     <section data-view="week" aria-label="This week's meals">
-      <div class="mtop"><span class="logo">The Weekly <em>Table</em></span></div>
+      <div class="mtop"><span class="logo" translate="no">The Weekly <em>Table</em></span></div>
       <div class="weekhead">
         <div class="left">
           <p class="eyebrow" id="weekLabel">This week</p>
@@ -116,7 +118,7 @@
 
     <!-- Recipes -->
     <section data-view="recipes" aria-label="Recipes" hidden>
-      <div class="mtop"><span class="logo">The Weekly <em>Table</em></span></div>
+      <div class="mtop"><span class="logo" translate="no">The Weekly <em>Table</em></span></div>
       <div class="phead">
         <div>
           <p class="eyebrow">Recipes</p>
@@ -148,7 +150,7 @@
 
     <!-- Shopping -->
     <section data-view="shop" aria-label="Shopping list" hidden>
-      <div class="mtop"><span class="logo">The Weekly <em>Table</em></span></div>
+      <div class="mtop"><span class="logo" translate="no">The Weekly <em>Table</em></span></div>
       <div class="phead weekhead">
         <div class="left">
           <p class="eyebrow" id="shopLabel">Shopping list</p>
@@ -172,7 +174,7 @@
 
     <!-- Family & settings -->
     <section data-view="family" aria-label="Family and settings" hidden>
-      <div class="mtop"><span class="logo">The Weekly <em>Table</em></span></div>
+      <div class="mtop"><span class="logo" translate="no">The Weekly <em>Table</em></span></div>
       <div class="phead">
         <div>
           <p class="eyebrow">Your table</p>
@@ -181,7 +183,7 @@
       </div>
       <div class="famwrap">
         <section class="card" id="famCard" aria-labelledby="famHead">
-          <h2 id="famHead"><span data-icon="users"></span><span id="famName">Your family</span><button type="button" class="iconbtn ghost sm" id="famRename" aria-label="Rename your family" title="Rename"><span data-icon="edit"></span></button></h2>
+          <h2 id="famHead"><span data-icon="users"></span><span id="famName" translate="no">Your family</span><button type="button" class="iconbtn ghost sm" id="famRename" aria-label="Rename your family" title="Rename"><span data-icon="edit"></span></button></h2>
           <p id="famIntro">Everyone in your family shares one week, one recipe box, one shopping list and the kids' ratings. Changes show up for everyone straight away.</p>
           <div class="members" id="famMembers"></div>
           <div class="invites" id="famInvites" hidden></div>
@@ -193,6 +195,14 @@
           <p>Add each child's name to remember which meals they love. Without names, you rate for all the kids together.</p>
           <div id="kidList" style="display:flex;flex-direction:column;gap:10px"></div>
           <div><button type="button" class="btn sm" id="addKid"><span data-icon="plus"></span>Add a child</button></div>
+        </section>
+        <section class="card" id="prefsCard" aria-labelledby="prefsHead">
+          <h2 id="prefsHead"><span data-icon="globe"></span>Language and measures</h2>
+          <div class="prefs">
+            <div class="field"><label class="label" for="setLang">Language</label><select class="select" id="setLang"></select></div>
+            <div class="field"><label class="label" for="setUnits">Measures</label><select class="select" id="setUnits"><option value="">As written</option><option value="metric">Metric (grams, ml, °C)</option></select></div>
+          </div>
+          <p class="hint">Recipes in cups, ounces or °F can show grams, ml and °C instead. You can also switch on each recipe.</p>
         </section>
         <section class="card" id="installCard" hidden aria-labelledby="installHead">
           <h2 id="installHead"><span data-icon="phone"></span>Put it on your home screen</h2>
@@ -243,7 +253,7 @@
       <div class="hero" id="dHero"></div>
       <div class="dbody">
         <p class="eyebrow" id="dEyebrow"></p>
-        <h2 class="dtitle" id="dTitle"></h2>
+        <h2 class="dtitle" id="dTitle" translate="no"></h2>
         <a class="dsite" id="dSite" target="_blank" rel="noopener" hidden></a>
         <div class="dacts" id="dActs"></div>
         <div class="dsec" id="dMove" hidden>
@@ -254,7 +264,7 @@
           <div class="sechead"><h3 id="dKidsTitle">What do the kids think?</h3><button type="button" class="linkbtn" id="dKidsSetup"></button></div>
           <div id="dKidRows" style="display:flex;flex-direction:column;gap:14px"></div>
         </section>
-        <p class="note" id="dNotes" hidden></p>
+        <p class="note" id="dNotes" translate="no" hidden></p>
         <div id="dRecipe"></div>
       </div>
     </div>
@@ -421,9 +431,9 @@
       <div class="phd"><h2 id="kTitle">Your connection key</h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
       <div class="pbd">
         <p style="margin:0">Copy it now: for safety it is shown only once. If you lose it, create a new one.</p>
-        <div class="codebox" id="kKey"></div>
+        <div class="codebox" id="kKey" translate="no"></div>
         <p style="margin:0"><strong>Connect Claude Code</strong> by running this in a terminal:</p>
-        <div class="codebox" id="kCmd"></div>
+        <div class="codebox" id="kCmd" translate="no"></div>
         <p style="margin:0;color:var(--ink-2)">Then ask Claude things like "what's for dinner this week?", "plan this recipe for Thursday" or "plan next week with things the kids love".</p>
       </div>
       <div class="pft">
@@ -470,7 +480,7 @@
       <div class="phd"><h2 id="lTitle"></h2><button class="iconbtn ghost" type="button" data-close aria-label="Close"><span data-icon="close"></span></button></div>
       <div class="pbd">
         <p style="margin:0" id="lText"></p>
-        <div class="codebox" id="lLink"></div>
+        <div class="codebox" id="lLink" translate="no"></div>
         <p class="hint" id="lNote"></p>
       </div>
       <div class="pft">
@@ -510,7 +520,7 @@
     <div class="pbd">
       <a class="shcard" id="shCard" target="_blank" rel="noopener">
         <span class="shpic" id="shPic"></span>
-        <span class="shtxt"><b id="shName"></b><span id="shUrlText"></span></span>
+        <span class="shtxt"><b id="shName" translate="no"></b><span id="shUrlText"></span></span>
       </a>
       <p class="shnote">Anyone with the link sees this recipe full screen, and can save a copy to their own Weekly Table. They don't see your week or the kids' ratings.</p>
       <p class="hint" id="shStopRow" hidden>Changed your mind? <button type="button" class="linkbtn" id="shStop">Stop sharing this link</button></p>

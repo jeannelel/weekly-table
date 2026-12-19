@@ -893,3 +893,20 @@ body.edragging, body.edragging * { cursor: grabbing !important; -webkit-user-sel
 .shtxt > span .u { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shtxt > span svg.i { width: 14px; height: 14px; }
 .shnote { margin: 0; color: var(--ink-2); font-size: 15px; }
+
+/* Languages: the picker on the welcome page, the settings card, and a recipe's metric switch and translation */
+.langpick { position: absolute; top: calc(14px + var(--safe-t)); right: 16px; z-index: 2; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 8px 0 12px; border-radius: 999px; background: rgba(255, 255, 255, .78); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--sh-1); color: var(--ink-2); font-weight: 800; font-size: 14px; cursor: pointer; }
+.langpick svg.i { width: 17px; height: 17px; }
+.langpick select { appearance: none; -webkit-appearance: none; border: 0; background: transparent; font: inherit; color: inherit; padding: 0 2px; cursor: pointer; }
+.langpick select:focus { outline: none; }
+.langpick:focus-within { box-shadow: var(--sh-1), 0 0 0 3px var(--accent-tint); }
+.prefs { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.rview { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: -2px 0 16px; }
+.rview .seg button { height: 32px; padding: 0 13px; font-size: 13.5px; }
+.rview .trnote { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink-3); }
+.rview .trnote svg.i { width: 16px; height: 16px; }
+.rview .linkbtn { font-size: 13.5px; }
+@media (max-width: 860px) {
+  .landing { padding-top: calc(58px + var(--safe-t)); }
+  .langpick { top: calc(12px + var(--safe-t)); right: 12px; }
+}

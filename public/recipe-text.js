@@ -75,7 +75,7 @@
   // Matched on lower case text without accents. Each may be followed by more words ("Ingredients for 4").
   const ING_RE = /^(?:the |les |des |mes |nos |liste des |list of |die |le |gli |los |las |de )?(?:ingredients?|ingredientes|ingredienti|ingredienten|ingredienser|ingredienslista|zutaten|zutatenliste|what you(?:'ll| will)? need|you(?:'ll| will)? need|il (?:vous|te) faut|ce qu'il (?:vous|te) faut|ce dont (?:vous avez|tu as) besoin|shopping list|einkaufsliste|du skal bruge|det skal du bruge|du behover|occorrente|necesitas|benodigdheden|boodschappen(?:lijst)?)\b/;
   const METHOD_RE = /^(?:the |la |les |die |de |el |il )?(?:method|methods|instructions?|directions?|steps?|preparation|prep(?:aration)? method|how to (?:make|cook|prepare)(?: it| this)?|how it'?s made|cooking(?: instructions| method)?|recipe steps|let'?s (?:cook|make it)|etapes?|deroulement|realisation|marche a suivre|preparation de la recette|zubereitung|anleitung|so geht'?s|zubereitungsschritte|arbeitsschritte|procedimento|preparazione|metodo|preparacion|elaboracion|pasos|instrucciones|modo de preparacion|bereiding|bereidingswijze|werkwijze|fremgangsmade|fremgangsmaade|sadan gor du|tilberedning|gor sa har|sa gor du|instruktioner|tillagning|framgangsmate|slik gjor du)\b/;
-  const NOTES_RE = /^(?:recipe |cook'?s |chef'?s |my |our |a few |some |les |mes |nos |le |notre |mon |unsere |meine |i |mis |el |de )?(?:notes?|tips?|tips (?:and|&) tricks|tricks|hints?|astuces?|conseils?|remarques?|bon a savoir|le petit plus|tipps?|hinweise?|consigli?|notas?|consejos?|trucos?|opmerkingen|noter|tips og tricks|variations?|substitutions?|swaps?|storage|storing|to store|make ahead|freezing|serving suggestions?|to serve|faq|conservation|variantes?|aufbewahrung|varianten|conservazione|varianti|conservacion|bewaren|opbevaring|forvaring|oppbevaring)\b/;
+  const NOTES_RE = /^(?:recipe |cook'?s |chef'?s |my |our |a few |some |les |mes |nos |le |notre |mon |unsere |meine |i |mis |el |de )?(?:notes?|tips?|tips (?:and|&) tricks|tricks|hints?|astuces?|conseils?|remarques?|bon a savoir|le petit plus|tipps?|hinweise?|notizen|anmerkungen|consigli?|notas?|consejos?|trucos?|opmerkingen|noter|anteckningar|tips og tricks|variations?|substitutions?|swaps?|storage|storing|to store|make ahead|freezing|serving suggestions?|to serve|faq|conservation|variantes?|aufbewahrung|varianten|conservazione|varianti|conservacion|bewaren|opbevaring|forvaring|oppbevaring)\b/;
   const OTHER_RE = /^(?:equipment|tools|utensils|you'?ll also need|nutrition(?: facts| information| info)?|nutritional information|materiel(?: necessaire)?|ustensiles?|valeurs nutritionnelles|ausstattung|utensilien|kuchengerate|nahrwerte|nahrwertangaben|attrezzatura|utensili|valori nutrizionali|utensilios|valor nutricional|informacion nutricional|benodigd(?:heden)? keukengerei|voedingswaarde|udstyr|naeringsindhold|utrustning|naringsvarde|utstyr|naeringsinnhold|allergens?|allergenes?|allergene)\b/;
   // A sub-heading inside a list: "For the sauce", "Pour la pâte", "Für den Teig".
   const GROUP_RE = /^(?:for (?:the|a|an|your|serving)\b|to (?:serve|finish|garnish|decorate)\b|pour (?:la|le|les|l'|un|une|servir|la finition|le dressage)|für (?:den|die|das|eine?n?)\b|zum (?:servieren|garnieren)|per (?:il|la|lo|le|i|gli|l'|servire)|para (?:el|la|los|las|servir|decorar)|voor (?:de|het|een)\b|til (?:den|det|de|servering|pynt)|till (?:den|det|servering)|garnish|topping|toppings|filling|frosting|glaze|dressing|marinade|sauce|garniture|farce|glacage|nappage|pate|creme|decoration|dressage|fullung|teig|belag|glasur|ripieno|impasto|guarnizione|relleno|masa|cobertura|vulling|beslag|deeg|fyld|dej|fyllning|deg)\b/;
@@ -253,7 +253,7 @@
   const UNITS = [
     ["c. à soupe|c.à.s|c. a soupe|c à soupe|cuillères? à soupe|cuilleres? a soupe|càs|cas|c\\.s\\.|cs|tbsps?\\.?|tablespoons?|tbl\\.?|tbs\\.?|el|essl[öo]ffel|cucchiai[o]?|cucharadas?|eetlepels?|el\\.|spsk\\.?|spiseskefulde?|matskedar?|msk\\.?|ss\\.?", "tbsp", "spoon"],
     ["c. à café|c.à.c|c. a cafe|c à café|cuillères? à café|cuilleres? a cafe|c. à thé|cuillères? à thé|càc|cac|c\\.c\\.|cc|tsps?\\.?|teaspoons?|tl|teel[öo]ffel|cucchiain[oi]|cucharaditas?|theelepels?|tl\\.|tsk\\.?|teskefulde?|teskedar?|ts\\.?|krm|kryddm[åa]tt", "tsp", "spoon"],
-    ["cups?|c\\.|tasses?|bols?|tazz[ae]|tazas?|kopjes?|kop|kopper", "cup", "cup"],
+    ["cups?|c\\.|tassen|tasses?|bols?|tazz[ae]|tazas?|kopjes?|koppar|kopper|kopp|kop", "cup", "cup"],
     ["kilogrammes?|kilograms?|kilos?|kg\\.?", "kg", "metric"],
     ["grammes?|grams?|gr\\.?|g\\.?|gramm|grammi|gramos?", "g", "metric"],
     ["milligrams?|mg", "mg", "metric"],
@@ -430,7 +430,7 @@
 
   // Text in any of the shapes above → { title, description, yield, times, ingredients: [{name, items}],
   // steps: [{name, items}], notes: [], extras: [{name, lines}] }.
-  const TIP_LINE = /^(?:tips?|notes?|n\.\s?b\.?|astuces?|conseils?|remarques?|tipps?|hinweise?|nota|notas|consejos?|cook'?s note|chef'?s tip)\s*[:：–]\s*(\S.{2,})$/i;
+  const TIP_LINE = /^(?:tips?|notes?|n\.\s?b\.?|astuces?|conseils?|remarques?|tipps?|hinweise?|notizen|anmerkungen|nota|notas|consejos?|cook'?s note|chef'?s tip)\s*[:：–]\s*(\S.{2,})$/i;
   function parse(text, opts = {}) {
     const r = emptyRecipe();
     const src = String(text || "").replace(/\r\n?/g, "\n").replace(/\u2028|\u2029/g, "\n");
@@ -556,27 +556,206 @@
   }
 
   // ---------- writing the saved copy ----------
-  function format(r) {
+  // opts.labels writes the headings and fact names in another language (parse reads them all back):
+  // { serves, makes, prep, cook, rest, total, ingredients, method, notes }.
+  function format(r, opts = {}) {
+    const L = Object.assign({ serves: "Serves", makes: "Makes", prep: "Prep", cook: "Cook", rest: "Rest", total: "Total", ingredients: "INGREDIENTS", method: "METHOD", notes: "NOTES" }, opts.labels || {});
     const out = [];
     const desc = (r.description || "").trim();
     if (desc) out.push(desc);
     const facts = [];
     const yf = yieldFact(r.yield);
-    if (yf) facts.push(`${yf.k}: ${yf.v}`);
-    for (const [k, label] of [["prep", "Prep"], ["cook", "Cook"], ["rest", "Rest"], ["total", "Total"]]) if (r.times?.[k]) facts.push(`${label}: ${r.times[k]}`);
+    if (yf) facts.push(`${yf.k === "Makes" ? L.makes : L.serves}: ${yf.v}`);
+    for (const k of ["prep", "cook", "rest", "total"]) if (r.times?.[k]) facts.push(`${L[k]}: ${r.times[k]}`);
     if (facts.length) for (const x of r.facts || []) facts.push(`${x.k}: ${x.v}`);
     if (facts.length) out.push(facts.join("  ·  "));
     if (itemCount(r.ingredients || [])) {
-      out.push("INGREDIENTS\n" + r.ingredients.map((g) => (g.name ? `${g.name.replace(/:$/, "")}:\n` : "") + g.items.map((x) => `- ${x}`).join("\n")).join("\n\n"));
+      out.push(L.ingredients.toUpperCase() + "\n" + r.ingredients.map((g) => (g.name ? `${g.name.replace(/:$/, "")}:\n` : "") + g.items.map((x) => `- ${x}`).join("\n")).join("\n\n"));
     }
     if (itemCount(r.steps || [])) {
       let n = 0;
-      out.push("METHOD\n" + r.steps.map((g) => (g.name ? `${g.name.replace(/:$/, "")}:\n` : "") + g.items.map((x) => `${++n}. ${x}`).join("\n")).join("\n\n"));
+      out.push(L.method.toUpperCase() + "\n" + r.steps.map((g) => (g.name ? `${g.name.replace(/:$/, "")}:\n` : "") + g.items.map((x) => `${++n}. ${x}`).join("\n")).join("\n\n"));
     }
-    if ((r.notes || []).length) out.push("NOTES\n" + r.notes.map((x) => `- ${x}`).join("\n"));
+    if ((r.notes || []).length) out.push(L.notes.toUpperCase() + "\n" + r.notes.map((x) => `- ${x}`).join("\n"));
     for (const x of r.extras || []) if (x.lines.length) out.push(`${x.name.toUpperCase()}\n` + x.lines.map((l) => `- ${l}`).join("\n"));
     return out.join("\n\n").trim();
   }
+  // ---------- metric ----------
+  // Cups, ounces, pounds, °F and inches shown as grams, ml, °C and cm. Spoons stay spoons: a tablespoon is 15 ml everywhere.
+  // A cup of something people weigh (flour, sugar, butter...) becomes grams; anything else becomes ml.
+  const CUP_ML = 240;
+  const VOL_ML = { cup: CUP_ML, "fl oz": 29.57, pint: 473, quart: 946, gallon: 3785 };
+  const WT_G = { oz: 28.35, lb: 453.6 };
+  // Grams in one cup. Names in English, French, Swedish, German and Spanish, accents folded away. Order matters.
+  const SPOONABLE = /\b(?:greek yogh?urt|yogh?urt|yaourt|joghurt|yogur|sour cream|creme fraiche|graddfil|schmand|nata agria|cream cheese|cottage cheese|fromage frais|farskost|frischkase|queso crema|ricotta|mascarpone)\b/;
+  const LIQUID = /\b(?:milk|cream|water|stock|broth|juice|oil|wine|vinegar|buttermilk|beer|lait|creme|eau|bouillon|jus|huile|vin|vinaigre|biere|mjolk|gradde|vatten|buljong|olja|vinager|ol|milch|sahne|wasser|bruhe|saft|wein|essig|bier|leche|nata|agua|caldo|zumo|aceite|vino|vinagre|cerveza)\b/;
+  const DENSE = [
+    [/\b(?:almond flour|almond meal|ground almonds?|poudre d'amandes?|amandes? en poudre|mandelmjol|gemahlene mandeln|harina de almendras?)\b/, 96],
+    [/\b(?:brown sugar|cassonade|sucre (?:roux|brun|complet)|farinsocker|brauner zucker|azucar (?:moreno|morena|rubia))\b/, 220],
+    [/\b(?:powdered sugar|icing sugar|confectioners'? sugar|sucre glace|florsocker|puderzucker|azucar glas|azucar impalpable)\b/, 120],
+    [/\b(?:sugar|sucre|socker|zucker|azucar)\b/, 200],
+    [/\b(?:cornstarch|corn starch|cornflour|maizena|fecule|majsstarkelse|potatismjol|speisestarke|maicena)\b/, 128],
+    [/\b(?:cocoa|cacao|kakao)\b/, 85],
+    [/\b(?:flour|farine|mjol|vetemjol|mehl|harina)\b/, 125],
+    [/\b(?:peanut butter|beurre de cacahuetes?|jordnotssmor|erdnussbutter|mantequilla de (?:cacahuete|mani))\b/, 260],
+    [/\b(?:butter|beurre|smor|mantequilla)\b/, 227],
+    [/\b(?:rolled oats|oats|oatmeal|flocons d'avoine|havregryn|haferflocken|copos de avena|avena)\b/, 90],
+    [/\b(?:rice|riz|ris|reis|arroz)\b/, 185],
+    [/\b(?:honey|maple syrup|golden syrup|molasses|miel|sirop d'erable|honung|lonnsirap|sirap|honig|ahornsirup|sirope de arce)\b/, 340],
+    [/\b(?:parmesan|parmigiano|pecorino)\b/, 100],
+    [/\b(?:cheddar|mozzarella|gruyere|emmental|cheese|fromage|ost|kase|queso)\b/, 113],
+    [/\b(?:chocolate chips|pepites de chocolat|chokladknappar|schokotropfen|chispas de chocolate)\b/, 170],
+    [/\b(?:raisins|sultanas|dried cranberries|russin|rosinen|pasas)\b/, 150],
+    [/\b(?:breadcrumbs|panko|chapelure|strobrod|semmelbrosel|paniermehl|pan rallado)\b/, 100],
+    [/\b(?:shredded coconut|desiccated coconut|coconut flakes|noix de coco rapee|kokosflingor|kokosraspel|coco rallado)\b/, 85],
+    [/\b(?:walnuts?|pecans?|hazelnuts?|nuts|noix|noisettes|notter|valnotter|nusse|walnusse|nueces|avellanas)\b/, 120],
+    [/\b(?:almonds?|amandes?|mandlar|mandeln|almendras?)\b/, 143],
+    [/\b(?:chocolate|chocolat|choklad|schokolade)\b/, 170],
+  ];
+  // Grams per cup for an ingredient name, or 0 when it is measured by volume.
+  function gramsPerCup(name) {
+    const n = fold(name);
+    if (SPOONABLE.test(n)) return 240;
+    if (LIQUID.test(n) && !/\b(?:butter|beurre|smor|mantequilla)\b(?!\s*milk)/.test(n.replace(/buttermilk/g, ""))) return 0;
+    for (const [re, g] of DENSE) if (re.test(n)) return g;
+    return 0;
+  }
+  // 132.4 g → "130 g", 1180 ml → "1.2 l", with the decimal comma when wanted.
+  function metricAmount(v, unit, comma) {
+    if (unit === "g" && v >= 1000) { v /= 1000; unit = "kg"; }
+    if (unit === "ml" && v >= 1000) { v /= 1000; unit = "l"; }
+    let r;
+    if (unit === "kg" || unit === "l") r = Math.round(v * 20) / 20;
+    else if (unit === "cm") r = v >= 3 ? Math.round(v) : Math.max(0.5, Math.round(v * 2) / 2);
+    else if (v >= 100) r = Math.round(v / 5) * 5;
+    else if (v >= 3) r = Math.round(v);
+    else r = Math.max(0.5, Math.round(v * 2) / 2);
+    const t = String(Math.round(r * 100) / 100);
+    return (comma ? t.replace(".", ",") : t) + (unit ? " " + unit : "");
+  }
+  const toC = (f) => { const c = (f - 32) * 5 / 9; return f >= 250 ? Math.round(c / 10) * 10 : Math.round(c); };
+  const MNUM = `(?:${NUM})`;
+  const IMP_UNIT = "cups?|c\\.|fl\\.? ?oz\\.?|fluid ounces?|ounces?|oz\\.?|pounds?|lbs?\\.?|pints?|quarts?|qt\\.?|gallons?";
+  const MET_UNIT = "g|kg|ml|cl|dl|l|grams?|grammes?|kilos?";
+  const canonImp = (u) => {
+    u = u.toLowerCase().replace(/\.$/, "");
+    if (/^(?:cups?|c)$/.test(u)) return "cup";
+    if (/^(?:fl ?oz|fluid ounces?)/.test(u.replace(".", ""))) return "fl oz";
+    if (/^(?:ounces?|oz)$/.test(u)) return "oz";
+    if (/^(?:pounds?|lbs?)$/.test(u)) return "lb";
+    if (/^pints?$/.test(u)) return "pint";
+    if (/^(?:quarts?|qt)$/.test(u)) return "quart";
+    if (/^gallons?$/.test(u)) return "gallon";
+    return "";
+  };
+  // An imperial amount as metric text; name helps a cup become grams.
+  function convertAmount(q, q2, unit, name, comma) {
+    let per, mu;
+    if (unit === "cup") { const g = gramsPerCup(name); per = g || CUP_ML; mu = g ? "g" : "ml"; }
+    else if (unit === "oz" && gramsPerCup(name) === 0 && LIQUID.test(fold(name))) { per = VOL_ML["fl oz"]; mu = "ml"; }
+    else if (VOL_ML[unit]) { per = VOL_ML[unit]; mu = "ml"; }
+    else if (WT_G[unit]) { per = WT_G[unit]; mu = "g"; }
+    else if (unit === "stick") { per = 113; mu = "g"; }
+    else return null;
+    if (q2 != null) {
+      const a = metricAmount(q * per, mu, comma), b = metricAmount(q2 * per, mu, comma);
+      const ua = a.split(" ")[1], ub = b.split(" ")[1];
+      return ua === ub ? `${a.split(" ")[0]}–${b}` : `${a}–${b}`;
+    }
+    return metricAmount(q * per, mu, comma);
+  }
+  // Sentences: temperatures, tins, pans and amounts in the middle of a step.
+  function metricText(text, opts = {}) {
+    const comma = !!opts.comma;
+    let s = String(text || "");
+    if (!s) return s;
+    const F = "(?:\\s?[°º˚]\\s?F\\b|\\s?[Dd]egrees? F(?:ahrenheit)?\\b|\\s?F\\b(?=[\\s,.;:)/]|$))";
+    const C = "(?:\\s?[°º˚]\\s?C\\b|\\s?[Dd]egrees? C(?:elsius)?\\b|\\s?C\\b(?=[\\s,.;:)/]|$))";
+    // Both given: keep the °C. "350°F (180°C)", "350°F/180°C", "180°C (350°F)", "160C fan/350F"
+    s = s.replace(new RegExp(`(\\d{2,3})${F}\\s*(?:\\(\\s*(\\d{2,3}${C}[^)]{0,24}?)\\s*\\)|/\\s*(\\d{2,3}${C}))`, "g"), (m, f, c1, c2) => (c1 || c2).trim());
+    s = s.replace(new RegExp(`(\\d{2,3}${C}(?:\\s*fan)?)\\s*(?:\\(\\s*\\d{2,3}${F}\\s*\\)|/\\s*\\d{2,3}${F})`, "g"), (m, c) => c.trim());
+    // Only °F left: work it out.
+    s = s.replace(new RegExp(`(\\d{2,3})(?:\\s*(?:-|–|to)\\s*(\\d{2,3}))?${F}`, "g"), (m, a, b) => {
+      const fa = Number(a); if (fa < 32 || fa > 600) return m;
+      return b ? `${toC(fa)}–${toC(Number(b))}°C` : `${toC(fa)}°C`;
+    });
+    // "1 2-inch piece ginger" → "1 piece ginger (5 cm)"
+    s = s.replace(new RegExp(`(^|\\s)(${MNUM})\\s+(${MNUM})(?:\\s*|-)(?:inch(?:es)?|in\\.|″)\\s+((?:piece|pieces|stick|sticks|chunk|chunks|knob|strip|strips)\\s+(?:of\\s+)?[^\\s,.;:()]+)`, "gi"),
+      (m, pre, n, len, what) => { const v = numOf(len); return v == null ? m : `${pre}${n} ${what} (${metricAmount(v * 2.54, "cm", comma)})`; });
+    // Pans: "9x13-inch", "9 by 13 inch", "8-inch square".
+    s = s.replace(/(\d+(?:\.\d+)?)\s*(?:x|×|by|-by-)\s*(\d+(?:\.\d+)?)(?:\s*|-)(?:inch(?:es)?|in\.|″|”)(?![a-z])/gi,
+      (m, a, b) => `${metricAmount(a * 2.54, "", comma)}x${metricAmount(b * 2.54, "cm", comma)}`);
+    s = s.replace(new RegExp(`(${MNUM})(\\s*|-)(?:inch(?:es)?|in\\.|″)(?![a-z])`, "gi"), (m, n, sep) => {
+      const v = numOf(n); if (v == null) return m;
+      return metricAmount(v * 2.54, "cm", comma);
+    });
+    // Both given: keep the metric. "8 oz (225 g)", "1 cup/240 ml".
+    s = s.replace(new RegExp(`(${MNUM})(?:\\s*(?:-|–|to)\\s*(${MNUM}))?(?:\\s*|-)(?:${IMP_UNIT})(?![a-z])\\s*(?:\\(\\s*|/\\s*)(${MNUM}\\s*(?:${MET_UNIT}))\\b\\s*\\)?`, "gi"), (m, a, b, met) => met);
+    // "14-ounce can", "1 lb beef", "½ cup of the pasta water"
+    s = s.replace(new RegExp(`(${MNUM})(?:\\s*(?:-|–|to)\\s*(${MNUM}))?(\\s*|-)(${IMP_UNIT})(?![a-z])(\\s+(?:of\\s+)?(?:the\\s+)?([^\\s,.;:()]+(?:\\s+[^\\s,.;:()]+)?))?`, "gi"),
+      (m, a, b, sep, u, tail, name) => {
+        const unit = canonImp(u), q = numOf(a), q2 = b ? numOf(b) : null;
+        if (!unit || q == null) return m;
+        const out = convertAmount(q, q2, unit, name || "", comma);
+        if (!out) return m;
+        return out + (tail || "");
+      });
+    return s;
+  }
+  // One ingredient line in metric: "1 ½ cups flour, sifted" → "190 g flour, sifted".
+  function toMetric(line, opts = {}) {
+    const raw = String(line || "");
+    const comma = !!opts.comma;
+    const p = parseIngredient(raw);
+    let unit = p.unit;
+    if (unit === "stick" && !/\b(?:butter|beurre|smor|mantequilla)\b/.test(fold(p.item))) unit = "";
+    const imp = unit && (VOL_ML[unit] || WT_G[unit] || unit === "stick");
+    if (p.qty == null || p.start < 0 || !imp) return metricText(raw, opts);
+    const at = raw.indexOf(p.unitText, p.end);
+    if (at < 0) return metricText(raw, opts);
+    let rest = raw.slice(at + p.unitText.length);
+    // The author already gave the metric amount: use theirs. "1 cup (240 ml) milk", "8 oz/225 g pasta"
+    const given = new RegExp(`^\\s*(?:\\(\\s*|/\\s*)(${MNUM}(?:\\s*(?:-|–)\\s*${MNUM})?\\s*(?:${MET_UNIT}))\\b\\s*\\)?`, "i").exec(rest);
+    let amount;
+    if (given) { amount = given[1].replace(/\s*(g|kg|ml|cl|dl|l)$/i, " $1"); rest = rest.slice(given[0].length); }
+    else amount = convertAmount(p.qty, p.qty2, unit, p.item, comma);
+    if (!amount) return metricText(raw, opts);
+    rest = rest.replace(/^\s*\.?\s*(?:of\s+)?/i, " ");
+    return (raw.slice(0, p.start) + amount + metricText(rest, opts)).replace(/\s{2,}/g, " ");
+  }
+  // Is there anything to convert? Cups, ounces, pounds, sticks of butter, °F or inches.
+  function hasImperial(r) {
+    if (!r) return false;
+    const ings = (r.ingredients || []).flatMap((g) => g.items || []);
+    for (const l of ings) { const u = parseIngredient(l).unit; if (VOL_ML[u] || WT_G[u] || u === "stick") return true; }
+    const text = [r.description || "", ...ings, ...(r.steps || []).flatMap((g) => g.items || []), ...(r.notes || [])].join("\n");
+    return metricText(text) !== text;
+  }
+
+  // ---------- language ----------
+  // A best guess at the language a recipe is written in, from its little everyday words. "" when unsure.
+  const LANG_WORDS = {
+    en: "the and with until into add then of for cup cups tablespoon tablespoons teaspoon teaspoons oven heat stir large chopped or in to is it a over about minutes each",
+    fr: "et avec les des du dans jusqu ajouter ajoutez puis cuillere cuilleres four feu faire une pour sur au aux le la un est bien pendant minutes melanger",
+    sv: "och med till att pa av minuter tills tillsatt ugnen eller ett som det msk tsk dl hackad stek koka en i blanda lagg ca",
+    de: "und mit die der das den dem bis minuten hinzufugen zugeben ofen eine einen auf von fur nicht etwas el tl im ca zum zur geben",
+    es: "y con los las del para hasta minutos anadir agregar horno una cucharada cucharadas por al el la en se un que",
+    it: "e con il gli le del della per fino minuti aggiungere forno un una cucchiaio cucchiai di in al alla che",
+    nl: "en met de het een tot minuten toevoegen oven voor van op eetlepel theelepel in je zo",
+    da: "og med til en et af av minutter tilsaet tilsett ovnen i pa spsk ss dl hakket som det eller",
+  };
+  const LANG_SETS = Object.fromEntries(Object.entries(LANG_WORDS).map(([k, v]) => [k, new Set(v.split(" "))]));
+  function detectLang(text) {
+    const toks = fold(text).replace(/[^a-z' ]+/g, " ").split(/\s+|'/).filter(Boolean).slice(0, 1500);
+    if (toks.length < 6) return "";
+    const score = {};
+    for (const [k, set] of Object.entries(LANG_SETS)) { let n = 0; for (const t of toks) if (set.has(t)) n++; score[k] = n; }
+    const ranked = Object.entries(score).sort((a, b) => b[1] - a[1]);
+    const [best, n1] = ranked[0], n2 = ranked[1][1];
+    if (n1 < 4 || n1 < n2 * 1.3) return "";
+    return best;
+  }
+
   // Pasted text, tidied into the saved shape. Returns { title, text, recipe }.
   function tidyText(text) {
     const r = parse(text, { title: true });
@@ -585,6 +764,7 @@
   const summary = (r) => ({ ingredients: itemCount(r.ingredients || []), steps: itemCount(r.steps || []), groups: (r.ingredients || []).filter((g) => g.name).length });
 
   return {
+    toMetric, metricText, hasImperial, detectLang,
     parse, format, tidyText, summary, itemCount, emptyRecipe, tidy,
     parseIngredient, scaleIngredient, servingsOf, looksLikeIngredient, fmtNumber,
     factsOf, isFactLine, niceDuration, niceYield, yieldFact,

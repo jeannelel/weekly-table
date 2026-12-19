@@ -7,11 +7,29 @@
   const pad = (n) => String(n).padStart(2, "0");
   const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const parseIso = (s) => { const [y, m, d] = String(s).split("-").map(Number); return new Date(y, m - 1, d); };
-  const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  // The app's words in the chosen language (public/i18n.js). The English text is the key.
+  const tr = (en, vars) => WTi18n.tr(en, vars);
+  const tn = (n, one, other, vars) => WTi18n.tn(n, one, other, vars);
+  const upFirst = (s) => (s ? s.charAt(0).toLocaleUpperCase(WTi18n.locale) + s.slice(1) : "");
+  // Dates in the chosen language. Formatters are kept, and made again once the language is loaded (boot).
+  const dtfCache = new Map();
+  const dateFmt = (opts) => { const k = JSON.stringify(opts); if (!dtfCache.has(k)) dtfCache.set(k, new Intl.DateTimeFormat(WTi18n.locale, opts)); return dtfCache.get(k); };
+  // Weekday names, Monday first: as in a sentence ("lundi"), and short for the little day buttons ("Lun").
+  let DAY_NAMES = [], DAY_SHORT = [];
+  function setupDates() {
+    dtfCache.clear();
+    const mon = new Date(2024, 0, 1); // a Monday
+    DAY_NAMES = []; DAY_SHORT = [];
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(mon, i);
+      DAY_NAMES.push(dateFmt({ weekday: "long" }).format(d));
+      DAY_SHORT.push(upFirst(dateFmt({ weekday: "short" }).format(d).replace(/\.$/, "")));
+    }
+  }
   const SLOTS = ["breakfast", "lunch", "dinner", "snack"];
   const SLOT_ORDER = { breakfast: 0, lunch: 1, dinner: 2, snack: 3 };
-  const SLOT_LABEL = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", snack: "Snack" };
-  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const SLOT_LABEL = { breakfast: /*i18n*/ "Breakfast", lunch: /*i18n*/ "Lunch", dinner: /*i18n*/ "Dinner", snack: /*i18n*/ "Snack" };
+  const slotName = (s) => tr(SLOT_LABEL[s] || SLOT_LABEL.dinner);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const phoneMQ = matchMedia("(max-width: 759px)");
   const hoverMQ = matchMedia("(hover: hover)");
@@ -19,11 +37,15 @@
 
   function mondayOf(date) { const d = new Date(date.getFullYear(), date.getMonth(), date.getDate()); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d; }
   function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
-  const shortDate = (d) => `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
+  setupDates();
+  const shortDate = (d) => dateFmt({ day: "numeric", month: "short" }).format(d);
+  // "Monday 15 Dec", as the language writes it.
+  const longDay = (d) => dateFmt({ weekday: "long", day: "numeric", month: "short" }).format(d);
   function weekRangeText(monday) {
-    const sunday = addDays(monday, 6);
-    if (monday.getMonth() === sunday.getMonth()) return `${monday.getDate()}–${sunday.getDate()} ${MONTHS[monday.getMonth()]}`;
-    return `${shortDate(monday)} – ${shortDate(sunday)}`;
+    const sunday = addDays(monday, 6), same = monday.getMonth() === sunday.getMonth();
+    const f = dateFmt(same ? { day: "numeric", month: "long" } : { day: "numeric", month: "short" });
+    if (f.formatRange) return f.formatRange(monday, sunday);
+    return same ? `${monday.getDate()}–${f.format(sunday)}` : `${shortDate(monday)} – ${shortDate(sunday)}`;
   }
   function siteOf(url) { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } }
   function titleFromUrl(url) {
@@ -52,6 +74,9 @@
     return recipes.find((r) => r.id === id) || recipes.find((r) => r.url && RecipeText.urlKey(r.url) === key) || null;
   }
   function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  // A translated sentence with bits of markup in it: htmlFill(tr("Signed in as {name}"), { name: "<strong>…</strong>" }).
+  // The sentence is escaped, the {placeholders} are filled with markup that is already safe.
+  const htmlFill = (text, html) => WTi18n.fill(esc(text), html);
   function newId() { return "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   // Same as dishKeyOf in server.js: a rating belongs to the dish, so it follows it from week to week.
   const normTitle = (t) => String(t || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120);
@@ -61,7 +86,6 @@
   const hueOf = (id) => { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return HUES[h % HUES.length]; };
   const store = (k, v) => { try { v === undefined ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
   const recall = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
-  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   // Only touch the page when something really changed, so nothing flickers or re-animates.
   const setHTML = (el, html) => { if (el._html !== html) { el.innerHTML = html; el._html = html; } };
 
@@ -94,6 +118,7 @@
     key: '<circle cx="7.5" cy="15.5" r="4"/><path d="M10.4 12.6L20 3M16.5 6.5l3 3M13.8 9.2l2 2"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
     open: '<path d="M4 5.5C6.5 4 9.5 4 12 6c2.5-2 5.5-2 8-.5V19c-2.5-1.5-5.5-1.5-8 .5-2.5-2-5.5-2-8-.5z"/><path d="M12 6v13.5"/>',
+    globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5z"/>',
   };
   const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
   const INK = "#231A2B";
@@ -147,11 +172,13 @@
   async function call(method, path, body) {
     if (method !== "GET") writing++;
     let res;
-    try { res = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" }); }
+    // X-Lang: the server writes its messages in the same language.
+    const headers = { "X-Lang": WTi18n.lang, ...(body ? { "Content-Type": "application/json" } : {}) };
+    try { res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" }); }
     finally { if (method !== "GET") setTimeout(() => writing--, 400); }
     let data = {}; try { data = await res.json(); } catch {}
     if (res.status === 401 && user) { user = null; showSignedOut(); }
-    if (!res.ok) { const e = new Error(data.error || "Something went wrong. Please try again."); e.status = res.status; throw e; }
+    if (!res.ok) { const e = new Error(data.error || tr("Something went wrong. Please try again.")); e.status = res.status; throw e; }
     return data;
   }
 
@@ -179,7 +206,7 @@
     } catch (e) {
       console.error(e);
       if (curIso() !== wk) return;
-      loadingWeek = false; toast("Couldn't load this week. Check your connection.");
+      loadingWeek = false; toast(tr("Couldn't load this week. Check your connection."));
     }
     renderWeek(); if (view === "shop") renderShop();
     prefetch(addDays(weekStart, 7)); prefetch(addDays(weekStart, -7));
@@ -209,12 +236,12 @@
 
   // ---------- kids & ratings ----------
   const FACES = [
-    { v: 1, cls: "love", label: "Loves it", all: "The kids love it" },
-    { v: 0, cls: "ok", label: "It's OK", all: "The kids think it's OK" },
-    { v: -1, cls: "no", label: "Not a fan", all: "The kids aren't fans" },
+    { v: 1, cls: "love", label: /*i18n*/ "Loves it" },
+    { v: 0, cls: "ok", label: /*i18n*/ "It's OK" },
+    { v: -1, cls: "no", label: /*i18n*/ "Not a fan" },
   ];
   const faceOf = (v) => FACES.find((f) => f.v === v);
-  const raters = () => (kids.length ? kids : [{ id: "_", name: "The kids" }]);
+  const raters = () => (kids.length ? kids : [{ id: "_", name: tr("The kids") }]);
   function ratingsFor(key) { const r = ratings[key] || {}; return raters().filter((k) => k.id in r).map((k) => ({ kid: k, v: r[k.id] })); }
   const allRated = (key) => ratingsFor(key).length === raters().length;
   function verdict(key) {
@@ -226,11 +253,11 @@
   const favScore = (key) => ratingsFor(key).reduce((s, x) => s + (x.v === 1 ? 2 : x.v === 0 ? 0.5 : -3), 0);
   function facesMini(key) {
     const rs = ratingsFor(key); if (!rs.length) return "";
-    return `<span class="fms">${rs.map(({ kid, v }) => `<span class="fm" title="${esc(kid.name)}: ${faceOf(v).label}">${face(v)}${kids.length > 1 ? `<b>${esc(initial(kid.name))}</b>` : ""}</span>`).join("")}</span>`;
+    return `<span class="fms">${rs.map(({ kid, v }) => `<span class="fm" title="${esc(tr("{name}: {rating}", { name: kid.name, rating: tr(faceOf(v).label) }))}">${face(v)}${kids.length > 1 ? `<b>${esc(initial(kid.name))}</b>` : ""}</span>`).join("")}</span>`;
   }
   function faceButtons(key, kid, cur) {
     return `<div class="faces${cur !== undefined ? " rated" : ""}" role="group" aria-label="${esc(kid.name)}">${FACES.map((f) =>
-      `<button type="button" class="face-btn ${f.cls}" aria-pressed="${cur === f.v}" data-face="${f.v}" data-kid="${esc(kid.id)}" data-key="${esc(key)}">${face(f.v)}<span>${f.label}</span></button>`).join("")}</div>`;
+      `<button type="button" class="face-btn ${f.cls}" aria-pressed="${cur === f.v}" data-face="${f.v}" data-kid="${esc(kid.id)}" data-key="${esc(key)}">${face(f.v)}<span>${esc(tr(f.label))}</span></button>`).join("")}</div>`;
   }
   function kidRows(key) {
     const r = ratings[key] || {};
@@ -245,7 +272,7 @@
     refreshAll();
     if (next !== null) for (const b of $$(`.face-btn[data-key="${CSS.escape(key)}"][data-kid="${CSS.escape(kidId)}"][data-face="${v}"]`)) b.classList.add("bounce");
     try { await call("PUT", "/api/ratings", { dishKey: key, kidId, rating: next, title }); }
-    catch (e) { console.error(e); toast(e.message || "Couldn't save that. Try again."); loadRatings(); }
+    catch (e) { console.error(e); toast(e.message || tr("Couldn't save that. Try again.")); loadRatings(); }
   }
 
   // ---------- views ----------
@@ -299,12 +326,12 @@
   }
   function renderWeekHead() {
     const diff = Math.round((weekStart - mondayOf(new Date())) / 864e5 / 7);
-    $("#weekLabel").textContent = diff === 0 ? "This week" : diff === 1 ? "Next week" : diff === -1 ? "Last week" : "Week of";
+    $("#weekLabel").textContent = diff === 0 ? tr("This week") : diff === 1 ? tr("Next week") : diff === -1 ? tr("Last week") : tr("Week of");
     $("#weekRange").textContent = weekRangeText(weekStart);
     $("#todayBtn").hidden = diff === 0;
     const n = meals.length, cooked = meals.filter((m) => m.cooked).length;
     $("#weekMeta").hidden = loadingWeek || n === 0;
-    $("#weekCount").textContent = `${plural(n, "meal")} planned · ${cooked} cooked`;
+    $("#weekCount").textContent = `${tn(n, "{n} meal planned", "{n} meals planned")} · ${tn(cooked, "{n} cooked", "{n} cooked")}`;
     $("#weekProg").style.width = n ? `${Math.round((cooked / n) * 100)}%` : "0";
   }
   function renderStrip() {
@@ -313,7 +340,7 @@
     for (let i = 0; i < 7; i++) {
       const d = addDays(weekStart, i), ms = mealsOn(i);
       const dots = ms.slice(0, 3).map((m) => `<i class="${m.cooked ? "on" : "planned"}"></i>`).join("");
-      html += `<button type="button" data-jump="${i}" class="${i === ti ? "today" : ""}${i === activeDay ? " active" : ""}" aria-label="${DAY_NAMES[i]} ${shortDate(d)}, ${plural(ms.length, "meal")}"><span class="dn">${DAY_NAMES[i].slice(0, 3)}</span><span class="dd">${d.getDate()}</span><span class="dots">${dots}</span></button>`;
+      html += `<button type="button" data-jump="${i}" class="${i === ti ? "today" : ""}${i === activeDay ? " active" : ""}" aria-label="${esc(`${longDay(d)}, ${tn(ms.length, "{n} meal", "{n} meals")}`)}"><span class="dn">${esc(DAY_SHORT[i])}</span><span class="dd">${d.getDate()}</span><span class="dots">${dots}</span></button>`;
     }
     setHTML($("#strip"), html);
   }
@@ -327,28 +354,28 @@
     const todays = mealsOn(ti);
     const held = tonightHold.until > Date.now() ? todays.find((m) => m.id === tonightHold.id && m.cooked) : null;
     let pick = held || todays.find((m) => !m.cooked) || todays.find((m) => m.cooked && !allRated(dishKey(m)));
-    let label = "";
-    if (pick) label = pick.slot === "dinner" ? "Tonight" : `Today · ${SLOT_LABEL[pick.slot]}`;
-    else if (todays.length && ti < 6 && mealsOn(ti + 1).length) { pick = mealsOn(ti + 1)[0]; label = `Tomorrow · ${SLOT_LABEL[pick.slot]}`; }
+    let label = "", tomorrow = false;
+    if (pick) label = pick.slot === "dinner" ? tr("Tonight") : tr("Today · {meal}", { meal: slotName(pick.slot) });
+    else if (todays.length && ti < 6 && mealsOn(ti + 1).length) { pick = mealsOn(ti + 1)[0]; tomorrow = true; label = tr("Tomorrow · {meal}", { meal: slotName(pick.slot) }); }
     const key = pick ? `${pick.id}|${pick.cooked}` : todays.length ? "done" : "empty";
     const enter = key !== tonightKey; tonightKey = key;
     if (pick) {
       const r = boxFor(pick), k = dishKey(pick);
       const facts = r?.copyText ? parseCopy(r.copyText).facts : [];
       const time = facts.find((f) => /total/i.test(f.k)) || facts.find((f) => /cook/i.test(f.k));
-      const meta = [pick.url ? esc(pick.site || siteOf(pick.url)) : "Your own recipe", time ? `${esc(time.k)} ${esc(time.v)}` : ""].filter(Boolean).join(" · ");
-      const askKids = pick.cooked && (held || !allRated(k)) && !label.startsWith("Tomorrow");
+      const meta = [pick.url ? esc(pick.site || siteOf(pick.url)) : esc(tr("Your own recipe")), time ? `${esc(factLabel(time.k))} ${esc(durText(time.v))}` : ""].filter(Boolean).join(" · ");
+      const askKids = pick.cooked && (held || !allRated(k)) && !tomorrow;
       setHTML(el, `<article class="tonight${r?.hasImage ? "" : " nopic"}${enter ? " enter" : ""}">
         ${r?.hasImage ? `<div class="tpic" data-open-meal="${esc(pick.id)}">${imgTag(imgSrc(r), false)}</div>` : `<span class="deco" aria-hidden="true">${PLATE}</span>`}
         <div class="tbody">
-          <p class="eyebrow">${label}</p>
+          <p class="eyebrow">${esc(label)}</p>
           <h2 class="ttitle" data-open-meal="${esc(pick.id)}">${esc(pick.title)}</h2>
           <div class="tmeta">${meta}</div>
           ${askKids
-            ? `<div class="tkids" data-tmeal="${esc(pick.id)}"><span class="q">How did it go? Tap a face.</span>${kidRows(k)}</div>`
+            ? `<div class="tkids" data-tmeal="${esc(pick.id)}"><span class="q">${esc(tr("How did it go? Tap a face."))}</span>${kidRows(k)}</div>`
             : `<div class="tacts">
-                <button type="button" class="btn primary" data-open-meal="${esc(pick.id)}">${icon("open")}${r?.copyText ? "Open recipe" : "Open"}</button>
-                ${label.startsWith("Tomorrow") ? "" : `<button type="button" class="btn${pick.cooked ? " herb" : ""}" data-cook="${esc(pick.id)}" aria-pressed="${!!pick.cooked}">${icon("check")}${pick.cooked ? "Cooked" : "Mark as cooked"}</button>`}
+                <button type="button" class="btn primary" data-open-meal="${esc(pick.id)}">${icon("open")}${esc(r?.copyText ? tr("Open recipe") : tr("Open"))}</button>
+                ${tomorrow ? "" : `<button type="button" class="btn${pick.cooked ? " herb" : ""}" data-cook="${esc(pick.id)}" aria-pressed="${!!pick.cooked}">${icon("check")}${esc(pick.cooked ? tr("Cooked") : tr("Mark as cooked"))}</button>`}
               </div>`}
         </div>
       </article>`);
@@ -357,11 +384,11 @@
     if (todays.length) { setHTML(el, ""); return; }
     const sugs = suggestions(8);
     setHTML(el, `<article class="tonight empty${enter ? " enter" : ""}"><div class="tbody">
-      <p class="eyebrow">Tonight</p>
-      <h2 class="ttitle">Nothing planned for tonight yet</h2>
-      <p class="tmeta">${sugs.length ? "Tap a favourite to put it on tonight's table, or plan something new." : "Plan something new, or paste a link from any recipe site."}</p>
+      <p class="eyebrow">${esc(tr("Tonight"))}</p>
+      <h2 class="ttitle">${esc(tr("Nothing planned for tonight yet"))}</h2>
+      <p class="tmeta">${esc(sugs.length ? tr("Tap a favourite to put it on tonight's table, or plan something new.") : tr("Plan something new, or paste a link from any recipe site."))}</p>
       ${sugs.length ? `<div class="sugs">${sugs.map((r) => sugCard(r, ti)).join("")}</div>` : ""}
-      <div class="tacts"><button type="button" class="btn primary sm" data-add="${ti}" data-slot="dinner">${icon("plus")}Plan tonight</button></div>
+      <div class="tacts"><button type="button" class="btn primary sm" data-add="${ti}" data-slot="dinner">${icon("plus")}${esc(tr("Plan tonight"))}</button></div>
     </div></article>`);
   }
   function suggestions(n) {
@@ -372,7 +399,7 @@
   }
   function sugCard(r, dayIndex) {
     const fav = verdict(dishKey(r)) === "fav";
-    return `<button type="button" class="sug" data-quick="${esc(r.id)}" data-day="${dayIndex}" aria-label="Plan ${esc(r.title)} for ${DAY_NAMES[dayIndex]}"><span class="sp">${picFor(r, r.title)}</span><span class="st">${esc(r.title)}${fav ? "<small>Kid favourite</small>" : ""}</span></button>`;
+    return `<button type="button" class="sug" data-quick="${esc(r.id)}" data-day="${dayIndex}" aria-label="${esc(tr("Plan {title} for {day}", { title: r.title, day: DAY_NAMES[dayIndex] }))}"><span class="sp">${picFor(r, r.title)}</span><span class="st">${esc(r.title)}${fav ? `<small>${esc(tr("Kid favourite"))}</small>` : ""}</span></button>`;
   }
   function renderTip() { $("#kidsTip").hidden = !!kids.length || recall("wt-kids-tip") === "hidden" || !meals.length; }
   $("#tipX").addEventListener("click", () => { store("wt-kids-tip", "hidden"); renderTip(); });
@@ -382,10 +409,10 @@
     const target = Math.max(0, todayIndex());
     const sugs = suggestions(8);
     setHTML(el, `<div class="emptyweek">${PLATE}
-      <h2>Plan ${isThisWeek() ? "this" : "the"} week</h2>
-      <p>${sugs.length ? "Tap a favourite to put it on the table, or add something new." : "Paste a link from any recipe site, or type the name of a meal you know by heart."}</p>
+      <h2>${esc(isThisWeek() ? tr("Plan this week") : tr("Plan the week"))}</h2>
+      <p>${esc(sugs.length ? tr("Tap a favourite to put it on the table, or add something new.") : tr("Paste a link from any recipe site, or type the name of a meal you know by heart."))}</p>
       ${sugs.length ? `<div class="sugs" style="justify-content:${sugs.length < 4 ? "center" : "flex-start"};margin-bottom:18px">${sugs.map((r) => sugCard(r, target)).join("")}</div>` : ""}
-      <button type="button" class="btn primary lg" data-act="add">${icon("plus")}Add a meal</button>
+      <button type="button" class="btn primary lg" data-act="add">${icon("plus")}${esc(tr("Add a meal"))}</button>
     </div>`);
   }
   function renderDays() {
@@ -394,11 +421,11 @@
     for (let i = 0; i < 7; i++) {
       const d = addDays(weekStart, i), ms = mealsOn(i);
       const empty = !ms.length && !loadingWeek;
-      const sub = i === ti ? "Today" : i === ti + 1 && ti >= 0 ? "Tomorrow" : shortDate(d);
-      html += `<section class="day${i === ti ? " today" : ""}${empty ? " empty" : ""}" data-day="${i}" id="day-${i}" aria-label="${DAY_NAMES[i]}">
-        <header class="dhead"><span class="dnum">${d.getDate()}</span><span class="dname">${DAY_NAMES[i]}<small>${sub}</small></span></header>
+      const sub = i === ti ? tr("Today") : i === ti + 1 && ti >= 0 ? tr("Tomorrow") : shortDate(d);
+      html += `<section class="day${i === ti ? " today" : ""}${empty ? " empty" : ""}" data-day="${i}" id="day-${i}" aria-label="${esc(upFirst(DAY_NAMES[i]))}">
+        <header class="dhead"><span class="dnum">${d.getDate()}</span><span class="dname">${esc(upFirst(DAY_NAMES[i]))}<small>${esc(sub)}</small></span></header>
         <div class="dmeals">${loadingWeek && !ms.length ? `<div class="meal sk skel"></div>` : ms.map(mealCard).join("")}</div>
-        <button type="button" class="dadd" data-add="${i}" aria-label="Add a meal on ${DAY_NAMES[i]}">${icon("plus")}<span>${empty ? "Plan something" : "Add"}</span></button>
+        <button type="button" class="dadd" data-add="${i}" aria-label="${esc(tr("Add a meal on {day}", { day: DAY_NAMES[i] }))}">${icon("plus")}<span>${esc(empty ? tr("Plan something") : tr("Add"))}</span></button>
       </section>`;
     }
     setHTML($("#days"), html);
@@ -406,14 +433,15 @@
   }
   function mealCard(m) {
     const r = boxFor(m), key = dishKey(m), rated = ratingsFor(key).length, slot = SLOTS.includes(m.slot) ? m.slot : "dinner";
-    return `<article class="meal${m.cooked ? " cooked" : ""}" data-meal="${esc(m.id)}" tabindex="0" aria-label="${esc(m.title)}, ${SLOT_LABEL[slot]}${m.cooked ? ", cooked" : ""}">
+    const done = esc(m.cooked ? tr("Cooked") : tr("Mark as cooked"));
+    return `<article class="meal${m.cooked ? " cooked" : ""}" data-meal="${esc(m.id)}" tabindex="0" aria-label="${esc(m.cooked ? tr("{title}, {meal}, cooked", { title: m.title, meal: slotName(slot) }) : tr("{title}, {meal}", { title: m.title, meal: slotName(slot) }))}">
       <div class="mimg">${picFor(r, m.title)}</div>
       <div class="mbody">
-        <span class="mslot ${slot}">${SLOT_LABEL[slot]}</span>
+        <span class="mslot ${slot}">${esc(slotName(slot))}</span>
         <h3 class="mtitle">${esc(m.title)}</h3>
-        ${rated ? `<div class="mfoot">${facesMini(key)}</div>` : m.cooked ? `<div class="mfoot"><span class="ask">How did the kids like it?</span></div>` : ""}
+        ${rated ? `<div class="mfoot">${facesMini(key)}</div>` : m.cooked ? `<div class="mfoot"><span class="ask">${esc(tr("How did the kids like it?"))}</span></div>` : ""}
       </div>
-      <button type="button" class="check${m.cooked ? " on" : ""}" data-cook="${esc(m.id)}" aria-pressed="${!!m.cooked}" aria-label="${m.cooked ? "Cooked" : "Mark as cooked"}" title="${m.cooked ? "Cooked" : "Mark as cooked"}">${icon("check")}</button>
+      <button type="button" class="check${m.cooked ? " on" : ""}" data-cook="${esc(m.id)}" aria-pressed="${!!m.cooked}" aria-label="${done}" title="${done}">${icon("check")}</button>
     </article>`;
   }
 
@@ -435,10 +463,10 @@
     renderWeek(); if (detail.open) renderDetail();
     if (next) for (const b of $$(`.check[data-cook="${CSS.escape(id)}"]`)) b.classList.add("pop");
     try { await call("PATCH", `/api/meals/${id}`, { cooked: next }); }
-    catch (e) { console.error(e); m.cooked = !next; renderWeek(); if (detail.open) renderDetail(); toast("Couldn't update. Try again."); return; }
+    catch (e) { console.error(e); m.cooked = !next; renderWeek(); if (detail.open) renderDetail(); toast(tr("Couldn't update. Try again.")); return; }
     if (next && !ratingsFor(dishKey(m)).length) {
       if (detail.open && sheetCtx?.mealId === id) flashKids();
-      else if (!$(`#tonight [data-key="${CSS.escape(dishKey(m))}"]`)) toast("Cooked! Did the kids like it?", { label: "Rate it", run: () => openDetail({ kind: "meal", mealId: id }, true) });
+      else if (!$(`#tonight [data-key="${CSS.escape(dishKey(m))}"]`)) toast(tr("Cooked! Did the kids like it?"), { label: tr("Rate it"), run: () => openDetail({ kind: "meal", mealId: id }, true) });
     }
   }
   async function moveMeal(id, dayIndex, from, undoing = false) {
@@ -448,9 +476,9 @@
     if (detail.open) renderDetail();
     try {
       await call("PATCH", `/api/meals/${id}`, { dayIndex });
-      if (undoing) toast(`Back on ${DAY_NAMES[dayIndex]}`);
-      else toast(`Moved to ${DAY_NAMES[dayIndex]}`, { label: "Undo", run: () => moveMeal(id, prev, null, true) });
-    } catch (e) { console.error(e); m.dayIndex = prev; renderWeek(); toast("Couldn't move it. Try again."); }
+      if (undoing) toast(tr("Back on {day}", { day: DAY_NAMES[dayIndex] }));
+      else toast(tr("Moved to {day}", { day: DAY_NAMES[dayIndex] }), { label: tr("Undo"), run: () => moveMeal(id, prev, null, true) });
+    } catch (e) { console.error(e); m.dayIndex = prev; renderWeek(); toast(tr("Couldn't move it. Try again.")); }
   }
   function flipFrom(id, from) {
     if (!from || reduced.matches) return;
@@ -464,10 +492,10 @@
     meals.splice(i, 1); renderWeek(); if (view === "shop") renderShop();
     try {
       await call("DELETE", `/api/meals/${m.id}`);
-      toast(`Removed from ${DAY_NAMES[m.dayIndex]}`, { label: "Undo", run: async () => {
+      toast(tr("Removed from {day}", { day: DAY_NAMES[m.dayIndex] }), { label: tr("Undo"), run: async () => {
         try { await call("PUT", `/api/meals/${m.id}`, mealBody(m)); if (m.week === curIso()) meals.push(m); renderWeek(); if (view === "shop") renderShop(); } catch (e) { toast(e.message); }
       } });
-    } catch (e) { console.error(e); meals.splice(i, 0, m); renderWeek(); toast("Couldn't remove it. Try again."); }
+    } catch (e) { console.error(e); meals.splice(i, 0, m); renderWeek(); toast(tr("Couldn't remove it. Try again.")); }
   }
   async function quickPlan(r, dayIndex, slot = "dinner") {
     const m = { id: newId(), title: r.title, url: r.url || "", site: r.url ? (r.site || siteOf(r.url)) : "", week: curIso(), dayIndex, slot, notes: "", cooked: false, createdAt: Date.now() };
@@ -476,8 +504,8 @@
       await call("PUT", `/api/meals/${m.id}`, mealBody(m));
       await call("PUT", `/api/recipes/${r.id}`, { ...r, lastPlanned: Date.now(), timesPlanned: (r.timesPlanned || 0) + 1 });
       r.lastPlanned = Date.now(); r.timesPlanned = (r.timesPlanned || 0) + 1;
-      const when = dayIndex === todayIndex() && slot === "dinner" ? "tonight" : DAY_NAMES[dayIndex];
-      toast(`Added to ${when}`, { label: "Undo", run: () => deleteMeal(m) });
+      const msg = dayIndex === todayIndex() && slot === "dinner" ? tr("Added to tonight") : tr("Added to {day}", { day: DAY_NAMES[dayIndex] });
+      toast(msg, { label: tr("Undo"), run: () => deleteMeal(m) });
     } catch (e) { console.error(e); meals.splice(meals.indexOf(m), 1); renderWeek(); toast(e.message); }
   }
 
@@ -653,7 +681,7 @@
     grab.addEventListener("pointerup", end); grab.addEventListener("pointercancel", end);
   }
   // onYes runs inside the tap itself, for things the browser only allows straight from a tap (like Face ID).
-  function confirmSheet(title, text, ok = "Remove", onYes, cancel = "Cancel") {
+  function confirmSheet(title, text, ok = tr("Remove"), onYes, cancel = tr("Cancel")) {
     return new Promise((resolve) => {
       const d = $("#confirm"); let yes = false;
       $("#cTitle").textContent = title; $("#cText").textContent = text; $("#cOk").textContent = ok;
@@ -681,6 +709,90 @@
     copyCache.set(text, out);
     return out;
   }
+  // The saved copy keeps its English fact names and units ("Prep", "1 hr 20 min"): they are put in the chosen language on screen only.
+  function factLabel(k) {
+    switch (k) {
+      case "Serves": return tr("Serves");
+      case "Makes": return tr("Makes");
+      case "Prep": return tr("Prep");
+      case "Cook": return tr("Cook");
+      case "Rest": return tr("Rest");
+      case "Total": return tr("Total");
+      default: return k;
+    }
+  }
+  // "1 hr 20 min" (as recipe-text.js writes a time) in the chosen language; anything else stays as written.
+  function durText(v) {
+    const s = String(v || "").trim(), m = /^(?:(\d+) days?)?\s*(?:(\d+) hr)?\s*(?:(\d+) min)?$/.exec(s);
+    if (!m || !(m[1] || m[2] || m[3])) return s;
+    return [m[1] ? tn(Number(m[1]), "{n} day", "{n} days") : "", m[2] ? tr("{n} hr", { n: m[2] }) : "", m[3] ? tr("{n} min", { n: m[3] }) : ""].filter(Boolean).join(" ");
+  }
+  // A recipe written as one text, with its headings and fact names in the chosen language (parse reads them all back).
+  const fmtLabels = () => ({ serves: tr("Serves"), makes: tr("Makes"), prep: tr("Prep"), cook: tr("Cook"), rest: tr("Rest"), total: tr("Total"),
+    ingredients: tr("INGREDIENTS"), method: tr("METHOD"), notes: tr("NOTES") });
+  const fmtRecipe = (r) => RecipeText.format(r, { labels: fmtLabels() });
+  // "9 ingredients", "6 steps" for a tidied text ({ ingredients, steps } counts).
+  const countsOf = (t) => ({ ingredients: tn(t.ingredients, "{n} ingredient", "{n} ingredients"), steps: tn(t.steps, "{n} step", "{n} steps") });
+
+  // ---------- how one recipe is shown: in metric, or translated (remembered per recipe while the app is open) ----------
+  const recipeView = new Map(); // "owner:id" → { metric: true|false (chosen), tr: { lang, title, text, src }, showTr, busy }
+  const viewKey = (recipe) => `${recipe.ownerId || "me"}:${recipe.id}`;
+  const viewOf = (recipe) => { const k = viewKey(recipe); if (!recipeView.has(k)) recipeView.set(k, {}); return recipeView.get(k); };
+  let serverTranslate = false; // GET /api/me says whether this server can translate recipes
+  const langCache = new Map();
+  function recipeLang(text) {
+    if (!langCache.has(text)) { if (langCache.size > 100) langCache.clear(); langCache.set(text, RecipeText.detectLang(text) || ""); }
+    return langCache.get(text);
+  }
+  // A language's name as it is written mid-sentence in the app's language ("español", "Deutsch", "English").
+  const langName = (code) => {
+    try { const n = new Intl.DisplayNames([WTi18n.locale], { type: "language" }).of(code); if (n && n !== code) return n; } catch {}
+    return (WTi18n.LANGS.find((l) => l.code === code) || {}).name || code;
+  };
+  // The translation on show for a recipe, if any (and still of the recipe as it is now).
+  function shownTranslation(recipe) {
+    const v = recipe?.id ? recipeView.get(viewKey(recipe)) : null;
+    return v?.showTr && v.tr && v.tr.lang === WTi18n.lang && v.tr.src === recipe.copyText ? v.tr : null;
+  }
+  function canTranslate(recipe) {
+    if (!serverTranslate || !recipe?.id || recipe.ownerId || !recipe.copyText) return false;
+    const l = recipeLang(recipe.copyText);
+    return !!l && l !== WTi18n.lang;
+  }
+  // Metric: as chosen for this recipe, else as chosen in Family & settings. Only when there is something to convert.
+  let shownMetric = false;
+  function metricOn(recipe, r) {
+    if (!RecipeText.hasImperial(r)) return false;
+    const v = recipeView.get(viewKey(recipe));
+    return v && typeof v.metric === "boolean" ? v.metric : user?.units === "metric";
+  }
+  // One ingredient as shown: scaled first, then in metric.
+  const shownIng = (raw, f) => { const s = RecipeText.scaleIngredient(raw, f); return shownMetric ? RecipeText.toMetric(s, { comma: WTi18n.comma }) : s; };
+  const shownText = (s) => (shownMetric ? RecipeText.metricText(s, { comma: WTi18n.comma }) : s);
+  async function translateRecipe(recipe) {
+    const v = viewOf(recipe), key = viewKey(recipe), src = recipe.copyText;
+    const redraw = () => { const d = detail.open && sheetData(); if (d?.recipe && viewKey(d.recipe) === key) renderDetail(); };
+    if (v.tr && v.tr.lang === WTi18n.lang && v.tr.src === src) { v.showTr = true; redraw(); return; }
+    if (v.busy) return;
+    v.busy = true; redraw();
+    try {
+      const d = await call("POST", `/api/recipes/${encodeURIComponent(recipe.id)}/translate`, { lang: WTi18n.lang });
+      if (d.error || !d.text) throw new Error(d.error || tr("Couldn't translate this recipe. Try again."));
+      v.tr = { lang: WTi18n.lang, title: d.title || "", text: d.text, src };
+      v.showTr = true;
+    } catch (e) { console.error(e); toast(e.message); }
+    finally { v.busy = false; redraw(); }
+  }
+  function viewTools(recipe, r) {
+    const v = recipeView.get(viewKey(recipe)) || {}, bits = [];
+    if (RecipeText.hasImperial(r)) {
+      bits.push(`<div class="seg" role="group" aria-label="${esc(tr("Measures"))}"><button type="button" data-metric="0" aria-pressed="${!shownMetric}">${esc(tr("As written"))}</button><button type="button" data-metric="1" aria-pressed="${shownMetric}">${esc(tr("Metric"))}</button></div>`);
+    }
+    if (shownTranslation(recipe)) bits.push(`<span class="trnote">${icon("globe")}${esc(tr("Translated automatically"))}</span><button type="button" class="linkbtn" data-original>${esc(tr("Show original"))}</button>`);
+    else if (v.busy) bits.push(`<span class="status busy">${esc(tr("Translating…"))}</span>`);
+    else if (canTranslate(recipe)) bits.push(`<button type="button" class="btn sm soft" data-translate>${icon("globe")}${esc(tr("Translate to {language}", { language: langName(WTi18n.lang) }))}</button>`);
+    return bits.length ? `<div class="rview">${bits.join("")}</div>` : "";
+  }
 
   // ---------- the detail sheet: one meal or recipe, opened ----------
   const detail = $("#detail");
@@ -703,32 +815,38 @@
     hero.innerHTML = recipe?.hasImage ? imgTag(imgSrc(recipe), false) : ph(title);
     $(".grab", detail).classList.toggle("onhero", !!recipe?.hasImage);
     let eyebrow;
-    if (meal) eyebrow = `${DAY_NAMES[meal.dayIndex]} ${shortDate(addDays(parseIso(meal.week), meal.dayIndex))} · ${SLOT_LABEL[meal.slot] || "Dinner"}${addedByText(meal.addedBy)}`;
-    else if (sheetCtx.kind === "shared") eyebrow = `Shared by ${recipe.ownerName}`;
-    else eyebrow = (recipe.timesPlanned ? `Recipe box · planned ${recipe.timesPlanned === 1 ? "once" : `${recipe.timesPlanned} times`}` : "Recipe box") + addedByText(recipe.addedBy);
-    $("#dEyebrow").textContent = eyebrow;
-    $("#dTitle").textContent = title;
+    if (meal) eyebrow = [longDay(addDays(parseIso(meal.week), meal.dayIndex)), slotName(meal.slot), addedByText(meal.addedBy)];
+    else if (sheetCtx.kind === "shared") eyebrow = [tr("Shared by {name}", { name: recipe.ownerName })];
+    else eyebrow = [tr("Recipe box"), recipe.timesPlanned ? tn(recipe.timesPlanned, "planned once", "planned {n} times") : "", addedByText(recipe.addedBy)];
+    $("#dEyebrow").textContent = eyebrow.filter(Boolean).join(" · ");
+    $("#dTitle").textContent = shownTranslation(recipe)?.title || title;
     const site = $("#dSite"); site.hidden = !url;
     if (url) { site.href = url; site.innerHTML = `${esc(siteOf(url))}${icon("external")}`; }
-    const ext = url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${icon("external")}Original</a>` : "";
+    const ext = url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${icon("external")}${esc(tr("Original"))}</a>` : "";
     // Only a recipe in the family's own box can be shared with a link.
-    const shareBtn = recipe && !recipe.ownerId ? `<button type="button" class="btn" data-dshare>${icon("share")}Share</button>` : "";
+    const shareBtn = recipe && !recipe.ownerId ? `<button type="button" class="btn" data-dshare>${icon("share")}${esc(tr("Share"))}</button>` : "";
+    const editBtn = `<button type="button" class="btn ghost" data-dedit>${icon("edit")}${esc(tr("Edit"))}</button>`;
+    const planBtn = `<button type="button" class="btn primary" data-dplan>${icon("calplus")}${esc(tr("Plan it"))}</button>`;
     $("#dActs").innerHTML = meal
-      ? `<button type="button" class="btn ${meal.cooked ? "herb" : "primary"}" data-dcook aria-pressed="${!!meal.cooked}">${icon("check")}${meal.cooked ? "Cooked" : "Mark as cooked"}</button>${ext}${shareBtn}<button type="button" class="btn ghost" data-dedit>${icon("edit")}Edit</button>`
+      ? `<button type="button" class="btn ${meal.cooked ? "herb" : "primary"}" data-dcook aria-pressed="${!!meal.cooked}">${icon("check")}${esc(meal.cooked ? tr("Cooked") : tr("Mark as cooked"))}</button>${ext}${shareBtn}${editBtn}`
       : sheetCtx.kind === "mine"
-        ? `<button type="button" class="btn primary" data-dplan>${icon("calplus")}Plan it</button>${ext}${shareBtn}<button type="button" class="btn ghost" data-dedit>${icon("edit")}Edit</button>`
-        : `<button type="button" class="btn primary" data-dplan>${icon("calplus")}Plan it</button><button type="button" class="btn" data-dcopy>${icon("plus")}Add to my box</button>${ext}`;
+        ? `${planBtn}${ext}${shareBtn}${editBtn}`
+        : `${planBtn}<button type="button" class="btn" data-dcopy>${icon("plus")}${esc(tr("Add to my box"))}</button>${ext}`;
     $("#dMove").hidden = !meal;
     if (meal) {
       const ti = parseIso(meal.week).getTime() === mondayOf(new Date()).getTime() ? (new Date().getDay() + 6) % 7 : -1;
-      $("#dMoveChips").innerHTML = DAY_NAMES.map((n, i) => `<button type="button" class="mc${i === ti ? " today" : ""}" data-move="${i}" aria-pressed="${meal.dayIndex === i}" aria-label="${n}"><small>${n.slice(0, 3)}</small><b>${addDays(parseIso(meal.week), i).getDate()}</b></button>`).join("");
+      $("#dMoveChips").innerHTML = DAY_NAMES.map((n, i) => `<button type="button" class="mc${i === ti ? " today" : ""}" data-move="${i}" aria-pressed="${meal.dayIndex === i}" aria-label="${esc(upFirst(n))}"><small>${esc(DAY_SHORT[i])}</small><b>${addDays(parseIso(meal.week), i).getDate()}</b></button>`).join("");
     }
     renderDetailKids();
     const notes = [meal?.notes, recipe?.notes].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join("\n\n");
     $("#dNotes").hidden = !notes; $("#dNotes").textContent = notes;
     const owner = recipe ? (recipe.ownerId || "me") : "";
+    const sameRecipe = tickKey === (recipe ? `wt-ticks:${owner}:${recipe.id}` : "");
+    const tab = sameRecipe ? $("#dRecipe .recipe")?.dataset.tab : ""; // stay on Ingredients or Method when the same recipe is redrawn
     tickKey = recipe ? `wt-ticks:${owner}:${recipe.id}` : ""; stepKey = recipe ? `wt-steps:${owner}:${recipe.id}` : "";
     $("#dRecipe").innerHTML = recipeHtml(recipe, url, !!meal || sheetCtx.kind === "mine");
+    const rc = $("#dRecipe .recipe");
+    if (tab && rc) { rc.dataset.tab = tab; for (const b of $$("[data-rtab]", rc)) b.setAttribute("aria-pressed", String(b.dataset.rtab === tab)); }
     applyTicks();
   }
   // Servings chosen on the open recipe; amounts are scaled for display only, the saved copy stays as written.
@@ -738,57 +856,68 @@
   function scalerHtml() {
     const f = scaleFactor();
     const one = (u) => (u === "loaves" ? "loaf" : u.replace(/([^s])s$/, "$1"));
-    const label = !scale.base ? `${RecipeText.fmtNumber(scale.mult, "other")}× the recipe`
-      : scale.unit ? `${scale.n} ${scale.n === 1 ? one(scale.unit) : scale.unit}` : `Makes ${scale.n}`;
+    const label = !scale.base ? tr("{n}× the recipe", { n: RecipeText.fmtNumber(scale.mult, "other") })
+      : scale.unit === "servings" ? tn(scale.n, "{n} serving", "{n} servings")
+      : scale.unit ? `${scale.n} ${scale.n === 1 ? one(scale.unit) : scale.unit}` : tr("Makes {n}", { n: scale.n });
     const down = scale.base ? scale.n <= 1 : scale.mult <= MULTS[0], up = scale.base ? scale.n >= 99 : scale.mult >= MULTS[MULTS.length - 1];
-    return `<div class="scaler${f !== 1 ? " on" : ""}" role="group" aria-label="Scale the recipe">
-      <button type="button" data-scale="-1" aria-label="Fewer"${down ? " disabled" : ""}>−</button>
+    return `<div class="scaler${f !== 1 ? " on" : ""}" role="group" aria-label="${esc(tr("Scale the recipe"))}">
+      <button type="button" data-scale="-1" aria-label="${esc(tr("Fewer"))}"${down ? " disabled" : ""}>−</button>
       <span class="sv" aria-live="polite">${esc(label)}</span>
-      <button type="button" data-scale="1" aria-label="More"${up ? " disabled" : ""}>+</button>
-      ${f !== 1 ? `<button type="button" class="linkbtn" data-scale="0">Reset</button>` : ""}
+      <button type="button" data-scale="1" aria-label="${esc(tr("More"))}"${up ? " disabled" : ""}>+</button>
+      ${f !== 1 ? `<button type="button" class="linkbtn" data-scale="0">${esc(tr("Reset"))}</button>` : ""}
     </div>`;
   }
   function applyScale() {
     const f = scaleFactor();
-    for (const el of $$("#dRecipe [data-raw]")) el.textContent = RecipeText.scaleIngredient(el.dataset.raw, f);
+    for (const el of $$("#dRecipe [data-raw]")) el.textContent = shownIng(el.dataset.raw, f);
     const sc = $("#dRecipe .scaler"); if (sc) sc.outerHTML = scalerHtml();
   }
+  // The recipe as shown: the saved copy (or its translation) → servings → metric.
   function recipeHtml(recipe, url, editable = false) {
-    const editBtn = editable ? `<button type="button" class="btn sm ghost" data-redit>${icon("edit")}Edit recipe</button>` : "";
+    const editBtn = editable ? `<button type="button" class="btn sm ghost" data-redit>${icon("edit")}${esc(tr("Edit recipe"))}</button>` : "";
+    const head = `<h3>${esc(tr("Recipe"))}</h3>`;
+    shownMetric = false;
     if (!recipe?.copyText) {
-      const msg = url ? "No copy of this recipe saved yet." : "No recipe written down yet.";
+      const msg = url ? tr("No copy of this recipe saved yet.") : tr("No recipe written down yet.");
       return editable
-        ? `<div class="dsec"><div class="sechead"><h3>Recipe</h3></div><div class="rempty"><p class="hint">${msg} ${url ? "It can be read from the link, or written in." : "Write it in, or paste it from anywhere."}</p><button type="button" class="btn soft" data-redit>${icon("edit")}Add the recipe</button></div></div>`
-        : `<p class="hint">${msg} Open the original.</p>`;
+        ? `<div class="dsec"><div class="sechead">${head}</div><div class="rempty"><p class="hint">${esc(msg)} ${esc(url ? tr("It can be read from the link, or written in.") : tr("Write it in, or paste it from anywhere."))}</p><button type="button" class="btn soft" data-redit>${icon("edit")}${esc(tr("Add the recipe"))}</button></div></div>`
+        : `<p class="hint">${esc(msg)} ${esc(tr("Open the original."))}</p>`;
     }
-    const p = parseCopy(recipe.copyText), r = p.r;
-    const facts = p.facts.length ? `<div class="facts">${p.facts.map((f) => `<div class="fact"><small>${esc(f.k)}</small><b>${esc(f.v)}</b></div>`).join("")}</div>` : "";
-    const intro = p.intro.length ? `<p class="intro">${esc(p.intro.join(" "))}</p>` : "";
-    const wake = "wakeLock" in navigator ? `<label class="switch"><input type="checkbox" id="wakeT"${wakeLock ? " checked" : ""}> Keep screen on</label>` : "";
-    const notes = r.notes.length ? `<div class="extra rnotes"><p class="colhead"><span class="ct">Notes</span></p>${r.notes.map((l) => `<p>${esc(l)}</p>`).join("")}</div>` : "";
-    const extra = r.extras.map((x) => `<div class="extra"><p class="colhead"><span class="ct">${esc(x.name)}</span></p>${x.lines.map((l) => `<p>${esc(l)}</p>`).join("")}</div>`).join("");
-    if (!p.ings.length && !p.steps.length) return `<div class="dsec"><div class="sechead"><h3>Recipe</h3><div class="sechacts">${wake}${editBtn}</div></div><div style="display:flex;flex-direction:column;gap:12px">${facts}${intro}${notes}${extra}</div></div>`;
+    const trv = shownTranslation(recipe);
+    const p = parseCopy(trv ? trv.text : recipe.copyText), r = p.r;
+    shownMetric = metricOn(recipe, r);
+    const tools = viewTools(recipe, r);
+    const factValue = (f) => (["Prep", "Cook", "Rest", "Total"].includes(f.k) ? durText(f.v) : shownText(f.v));
+    const facts = p.facts.length ? `<div class="facts">${p.facts.map((f) => `<div class="fact"><small>${esc(factLabel(f.k))}</small><b>${esc(factValue(f))}</b></div>`).join("")}</div>` : "";
+    const intro = p.intro.length ? `<p class="intro">${esc(shownText(p.intro.join(" ")))}</p>` : "";
+    const wake = "wakeLock" in navigator ? `<label class="switch"><input type="checkbox" id="wakeT"${wakeLock ? " checked" : ""}> ${esc(tr("Keep screen on"))}</label>` : "";
+    const notes = r.notes.length ? `<div class="extra rnotes"><p class="colhead"><span class="ct">${esc(tr("Notes"))}</span></p>${r.notes.map((l) => `<p>${esc(shownText(l))}</p>`).join("")}</div>` : "";
+    const extra = r.extras.map((x) => `<div class="extra"><p class="colhead"><span class="ct">${esc(x.name)}</span></p>${x.lines.map((l) => `<p>${esc(shownText(l))}</p>`).join("")}</div>`).join("");
+    if (!p.ings.length && !p.steps.length) return `<div class="dsec"><div class="sechead">${head}<div class="sechacts">${wake}${editBtn}</div></div>${tools}<div style="display:flex;flex-direction:column;gap:12px">${facts}${intro}${notes}${extra}</div></div>`;
     // Scaling: by servings when the recipe says how many it serves, otherwise by batches (×½, ×2…).
+    // The servings chosen stay the same when switching to the translation and back.
     const key = `${recipe.ownerId || "me"}:${recipe.id}:${recipe.copyText.length}`;
+    const yf = RecipeText.yieldFact(r.yield);
+    const unit = !yf || yf.k === "Serves" ? "servings" : yf.v.replace(/^[\d\s.,½¼¾⅓⅔–-]+/, "").trim();
     if (scale.key !== key) {
       const base = RecipeText.servingsOf(r.yield);
       const ok = base && base >= 1 && base <= 99;
-      const yf = RecipeText.yieldFact(r.yield);
-      const unit = !yf || yf.k === "Serves" ? "servings" : yf.v.replace(/^[\d\s.,½¼¾⅓⅔–-]+/, "").trim();
       scale = { key, base: ok ? Math.round(base) : null, n: ok ? Math.round(base) : null, mult: 1, unit };
-    }
+    } else scale.unit = unit;
     const canScale = p.ings.some((t) => RecipeText.parseIngredient(t).qty != null);
     let i = 0, n = 0;
     const f = scaleFactor();
-    const ings = r.ingredients.map((g) => `${g.name ? `<p class="grp">${esc(g.name)}</p>` : ""}<ul class="ings">${g.items.map((t) => `<li><label class="tick"><input type="checkbox" data-ing="${i++}"><span data-raw="${esc(t)}">${esc(RecipeText.scaleIngredient(t, f))}</span></label></li>`).join("")}</ul>`).join("");
-    const steps = r.steps.map((g) => `${g.name ? `<p class="grp">${esc(g.name)}</p>` : ""}<ol class="method">${g.items.map((t) => `<li data-step="${n++}"><span>${esc(t)}</span></li>`).join("")}</ol>`).join("");
+    const ings = r.ingredients.map((g) => `${g.name ? `<p class="grp">${esc(g.name)}</p>` : ""}<ul class="ings">${g.items.map((t) => `<li><label class="tick"><input type="checkbox" data-ing="${i++}"><span data-raw="${esc(t)}">${esc(shownIng(t, f))}</span></label></li>`).join("")}</ul>`).join("");
+    const steps = r.steps.map((g) => `${g.name ? `<p class="grp">${esc(g.name)}</p>` : ""}<ol class="method">${g.items.map((t) => `<li data-step="${n++}"><span>${esc(shownText(t))}</span></li>`).join("")}</ol>`).join("");
+    const ingsWord = esc(tr("Ingredients")), methodWord = esc(tr("Method"));
     return `<div class="dsec">
-      <div class="sechead"><h3>Recipe</h3><div class="sechacts">${wake}${editBtn}</div></div>
+      <div class="sechead">${head}<div class="sechacts">${wake}${editBtn}</div></div>
+      ${tools}
       <div style="display:flex;flex-direction:column;gap:14px;margin-bottom:${facts || intro ? 18 : 0}px">${facts}${intro}</div>
       <div class="recipe" data-tab="ings">
-        ${p.ings.length && p.steps.length ? `<div class="seg rtabs" role="group" aria-label="Recipe part"><button type="button" data-rtab="ings" aria-pressed="true">Ingredients<span class="n">${p.ings.length}</span></button><button type="button" data-rtab="method" aria-pressed="false">Method<span class="n">${p.steps.length}</span></button></div>` : ""}
-        ${p.ings.length ? `<div class="rings"><p class="colhead"><span class="ct">Ingredients</span><button type="button" class="linkbtn" data-untick hidden>Untick all</button></p>${canScale ? scalerHtml() : ""}${ings}</div>` : ""}
-        ${p.steps.length ? `<div class="rmethod"><p class="colhead"><span class="ct">Method</span></p>${steps}</div>` : ""}
+        ${p.ings.length && p.steps.length ? `<div class="seg rtabs" role="group" aria-label="${esc(tr("Recipe part"))}"><button type="button" data-rtab="ings" aria-pressed="true">${ingsWord}<span class="n">${p.ings.length}</span></button><button type="button" data-rtab="method" aria-pressed="false">${methodWord}<span class="n">${p.steps.length}</span></button></div>` : ""}
+        ${p.ings.length ? `<div class="rings"><p class="colhead"><span class="ct">${ingsWord}</span><button type="button" class="linkbtn" data-untick hidden>${esc(tr("Untick all"))}</button></p>${canScale ? scalerHtml() : ""}${ings}</div>` : ""}
+        ${p.steps.length ? `<div class="rmethod"><p class="colhead"><span class="ct">${methodWord}</span></p>${steps}</div>` : ""}
       </div>
       ${notes}${extra}
     </div>`;
@@ -801,8 +930,8 @@
   }
   function renderDetailKids() {
     const d = sheetData(); if (!d) return;
-    $("#dKidsTitle").textContent = d.meal?.cooked ? "Did the kids like it?" : "What do the kids think?";
-    $("#dKidsSetup").textContent = kids.length ? "Edit kids" : "Add their names";
+    $("#dKidsTitle").textContent = d.meal?.cooked ? tr("Did the kids like it?") : tr("What do the kids think?");
+    $("#dKidsSetup").textContent = kids.length ? tr("Edit kids") : tr("Add their names");
     $("#dKidRows").innerHTML = kidRows(dishKey(d));
   }
   function flashKids() {
@@ -810,7 +939,7 @@
     b.scrollIntoView({ behavior: reduced.matches ? "auto" : "smooth", block: "center" });
   }
   function openDetail(ctx, focusKids = false) {
-    sheetCtx = ctx; renderDetail();
+    sheetCtx = ctx; $("#dRecipe").innerHTML = ""; renderDetail();
     if (!sheetData()) return;
     $("#dScroll").scrollTop = 0;
     openSheet(detail);
@@ -823,11 +952,14 @@
     if (e.target.id === "wakeT") setWake(e.target.checked);
   });
   detail.addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-face],[data-dcook],[data-dedit],[data-redit],[data-dplan],[data-dcopy],[data-dshare],[data-move],[data-rtab],[data-untick],[data-step],[data-scale],#dKidsSetup"); if (!t) return;
+    const t = e.target.closest("[data-face],[data-dcook],[data-dedit],[data-redit],[data-dplan],[data-dcopy],[data-dshare],[data-move],[data-rtab],[data-untick],[data-step],[data-scale],[data-metric],[data-translate],[data-original],#dKidsSetup"); if (!t) return;
     const d = sheetData(); if (!d) return;
     const ds = t.dataset;
     if (ds.face !== undefined) return setRating(ds.key, ds.kid, Number(ds.face), d.title);
     if (ds.dshare !== undefined) return openShare(d.recipe);
+    if (ds.metric !== undefined && d.recipe) { viewOf(d.recipe).metric = ds.metric === "1"; haptic(); renderDetail(); return; }
+    if (ds.translate !== undefined && d.recipe) return translateRecipe(d.recipe);
+    if (ds.original !== undefined && d.recipe) { viewOf(d.recipe).showTr = false; renderDetail(); return; }
     if (ds.scale !== undefined) {
       const dir = Number(ds.scale);
       if (!dir) { scale.n = scale.base; scale.mult = 1; }
@@ -852,15 +984,15 @@
       else openAdd({ recipe: d.recipe });
       return;
     }
-    if (ds.dcopy !== undefined) { try { await copyShared(d.recipe); toast("Added to your recipe box"); } catch (ex) { toast(ex.message); } }
+    if (ds.dcopy !== undefined) { try { await copyShared(d.recipe); toast(tr("Added to your recipe box")); } catch (ex) { toast(ex.message); } }
   });
   // Keep the screen awake while cooking.
   let wakeLock = null;
   async function setWake(on) {
     try {
-      if (on) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); toast("The screen stays on while this recipe is open"); }
+      if (on) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); toast(tr("The screen stays on while this recipe is open")); }
       else { const w = wakeLock; wakeLock = null; await w?.release(); }
-    } catch { wakeLock = null; const t = $("#wakeT"); if (t) t.checked = false; if (on) toast("Couldn't keep the screen on here"); }
+    } catch { wakeLock = null; const t = $("#wakeT"); if (t) t.checked = false; if (on) toast(tr("Couldn't keep the screen on here")); }
   }
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && detail.open && $("#wakeT")?.checked && !wakeLock) setWake(true); });
 
@@ -879,7 +1011,7 @@
     const r = shareFor, ready = !!r?.shareToken;
     const card = $("#shCard");
     if (ready) card.href = shareUrl(r.shareToken); else card.removeAttribute("href");
-    $("#shUrlText").innerHTML = ready ? `<span class="u">${esc(shareUrl(r.shareToken).replace(/^https?:\/\//, ""))}</span>${icon("external")}` : "Making a link…";
+    $("#shUrlText").innerHTML = ready ? `<span class="u">${esc(shareUrl(r.shareToken).replace(/^https?:\/\//, ""))}</span>${icon("external")}` : esc(tr("Making a link…"));
     $("#shNative").hidden = !navigator.share;
     $("#shCopy").classList.toggle("primary", !navigator.share);
     for (const b of [$("#shNative"), $("#shCopy")]) b.disabled = !ready;
@@ -890,7 +1022,7 @@
     shareFor = r;
     $("#shPic").innerHTML = r.hasImage ? imgTag(imgSrc(r), false) : ph(r.title);
     $("#shName").textContent = r.title;
-    $("#shCopy").innerHTML = `${icon("copy")}Copy link`;
+    $("#shCopy").innerHTML = `${icon("copy")}${esc(tr("Copy link"))}`;
     drawShare();
     openSheet(shareSheet);
     if (r.shareToken) return;
@@ -904,7 +1036,7 @@
   $("#shNative").addEventListener("click", async () => {
     const r = shareFor; if (!r?.shareToken) return;
     try { await navigator.share({ title: r.title, url: shareUrl(r.shareToken) }); closeSheet(shareSheet); }
-    catch (e) { if (e.name !== "AbortError") toast("Couldn't open sharing here. Copy the link instead."); }
+    catch (e) { if (e.name !== "AbortError") toast(tr("Couldn't open sharing here. Copy the link instead.")); }
   });
   $("#shCopy").addEventListener("click", async () => {
     const r = shareFor; if (!r?.shareToken) return;
@@ -912,18 +1044,18 @@
     try { await navigator.clipboard.writeText(url); }
     catch { const ta = Object.assign(document.createElement("textarea"), { value: url }); shareSheet.append(ta); ta.select(); try { document.execCommand("copy"); } catch {} ta.remove(); }
     haptic();
-    $("#shCopy").innerHTML = `${icon("check")}Copied`;
-    toast("Link copied. Paste it in a message.");
-    setTimeout(() => { if (shareFor === r) $("#shCopy").innerHTML = `${icon("copy")}Copy link`; }, 2200);
+    $("#shCopy").innerHTML = `${icon("check")}${esc(tr("Copied"))}`;
+    toast(tr("Link copied. Paste it in a message."));
+    setTimeout(() => { if (shareFor === r) $("#shCopy").innerHTML = `${icon("copy")}${esc(tr("Copy link"))}`; }, 2200);
   });
   $("#shStop").addEventListener("click", async () => {
     const r = shareFor; if (!r?.shareToken) return;
-    if (!(await confirmSheet("Stop sharing this recipe?", "The link stops working for everyone who has it. You can share the recipe again later, with a new link.", "Stop sharing"))) return;
+    if (!(await confirmSheet(tr("Stop sharing this recipe?"), tr("The link stops working for everyone who has it. You can share the recipe again later, with a new link."), tr("Stop sharing")))) return;
     try {
       await call("DELETE", `/api/recipes/${encodeURIComponent(r.id)}/share`);
       r.shareToken = "";
       const same = recipes.find((x) => x.id === r.id); if (same) same.shareToken = "";
-      closeSheet(shareSheet); toast("The link is turned off");
+      closeSheet(shareSheet); toast(tr("The link is turned off"));
     } catch (e) { toast(e.message); }
   });
   shareSheet.addEventListener("close", () => { shareFor = null; });
@@ -936,7 +1068,7 @@
   function openAdd({ meal = null, dayIndex = null, recipe = null, slot = null } = {}) {
     add = { meal, recipe: meal ? boxFor(meal) : recipe, link: null, dayIndex: meal ? meal.dayIndex : (dayIndex ?? defaultDay()), slot: meal?.slot || slot || "dinner" };
     $("#addQ").value = "";
-    $("#addTitle").textContent = dayIndex !== null && dayIndex !== undefined ? `Plan ${dayIndex === todayIndex() ? "for today" : DAY_NAMES[dayIndex]}` : "Add a meal";
+    $("#addTitle").textContent = dayIndex !== null && dayIndex !== undefined ? (dayIndex === todayIndex() ? tr("Plan for today") : tr("Plan for {day}", { day: DAY_NAMES[dayIndex] })) : tr("Add a meal");
     $("#formErr").hidden = true;
     if (meal || recipe) {
       fillStep2({ title: meal?.title || recipe.title, url: meal ? meal.url : recipe.url, copy: add.recipe?.copyText || "", notes: meal?.notes || "" });
@@ -955,7 +1087,7 @@
     s1.inert = n !== 1; s2.inert = n !== 2;
   }
   function pickRow(r) {
-    const key = dishKey(r), meta = [r.url ? esc(r.site || siteOf(r.url)) : "Your own recipe", r.timesPlanned ? `planned ${r.timesPlanned}×` : ""].filter(Boolean).join(" · ");
+    const key = dishKey(r), meta = [r.url ? esc(r.site || siteOf(r.url)) : esc(tr("Your own recipe")), r.timesPlanned ? esc(tr("planned {n}×", { n: r.timesPlanned })) : ""].filter(Boolean).join(" · ");
     return `<button type="button" class="pick" data-pick="${esc(r.id)}"><span class="pt">${picFor(r, r.title)}</span><span class="pn"><b>${esc(r.title)}</b><small>${meta}</small></span>${facesMini(key)}<span class="go">${icon("right")}</span></button>`;
   }
   function renderAddList() {
@@ -966,17 +1098,17 @@
     let html = "";
     if (q) {
       const hits = recipes.filter(matchQ(ql)).sort((a, b) => favScore(dishKey(b)) - favScore(dishKey(a)) || a.title.localeCompare(b.title)).slice(0, 40);
-      if (hits.length) html += `<p class="picksec">From your recipe box</p>` + hits.map(pickRow).join("");
-      if (!hits.some((r) => normTitle(r.title) === normTitle(q))) html += `<p class="picksec">Something new</p><button type="button" class="pick new" data-newname><span class="pt">${icon("plus")}</span><span class="pn"><b>Add “${esc(q)}”</b><small>A meal without a link. You can add one later.</small></span><span class="go">${icon("right")}</span></button>`;
+      if (hits.length) html += `<p class="picksec">${esc(tr("From your recipe box"))}</p>` + hits.map(pickRow).join("");
+      if (!hits.some((r) => normTitle(r.title) === normTitle(q))) html += `<p class="picksec">${esc(tr("Something new"))}</p><button type="button" class="pick new" data-newname><span class="pt">${icon("plus")}</span><span class="pn"><b>${esc(tr("Add “{name}”", { name: q }))}</b><small>${esc(tr("A meal without a link. You can add one later."))}</small></span><span class="go">${icon("right")}</span></button>`;
     } else if (recipes.length) {
       const favs = recipes.filter((r) => verdict(dishKey(r)) === "fav").sort((a, b) => favScore(dishKey(b)) - favScore(dishKey(a))).slice(0, 6);
       const recent = recipes.filter((r) => !favs.includes(r) && r.lastPlanned).sort((a, b) => b.lastPlanned - a.lastPlanned).slice(0, 6);
       const rest = recipes.filter((r) => !favs.includes(r) && !recent.includes(r)).sort((a, b) => a.title.localeCompare(b.title));
-      if (favs.length) html += `<p class="picksec">${face(1)}Kid favourites</p>` + favs.map(pickRow).join("");
-      if (recent.length) html += `<p class="picksec">Recently planned</p>` + recent.map(pickRow).join("");
-      if (rest.length) html += `<p class="picksec">${favs.length || recent.length ? "Everything else" : "Your recipe box"}</p>` + rest.map(pickRow).join("");
+      if (favs.length) html += `<p class="picksec">${face(1)}${esc(tr("Kid favourites"))}</p>` + favs.map(pickRow).join("");
+      if (recent.length) html += `<p class="picksec">${esc(tr("Recently planned"))}</p>` + recent.map(pickRow).join("");
+      if (rest.length) html += `<p class="picksec">${esc(favs.length || recent.length ? tr("Everything else") : tr("Your recipe box"))}</p>` + rest.map(pickRow).join("");
     } else {
-      html = `<div class="nothing" style="padding:28px 12px">${PLATE}<strong>Your first meal</strong>Paste a link from any recipe site above, or type the name of a meal you know by heart.</div>`;
+      html = `<div class="nothing" style="padding:28px 12px">${PLATE}<strong>${esc(tr("Your first meal"))}</strong>${esc(tr("Paste a link from any recipe site above, or type the name of a meal you know by heart."))}</div>`;
     }
     list.innerHTML = html;
   }
@@ -984,33 +1116,33 @@
   function readSummary(r) {
     if (!r) return "";
     const bits = [];
-    if (r.ingredients) bits.push(plural(r.ingredients, "ingredient"));
-    if (r.steps) bits.push(plural(r.steps, "step"));
-    const time = r.times?.total || r.times?.cook; if (time) bits.push(time);
+    if (r.ingredients) bits.push(tn(r.ingredients, "{n} ingredient", "{n} ingredients"));
+    if (r.steps) bits.push(tn(r.steps, "{n} step", "{n} steps"));
+    const time = r.times?.total || r.times?.cook; if (time) bits.push(durText(time));
     const yf = RecipeText.yieldFact(r.yield);
-    if (yf) bits.push(`${yf.k.toLowerCase()} ${yf.v}`);
+    if (yf) bits.push(yf.k === "Makes" ? tr("makes {n}", { n: yf.v }) : tr("serves {n}", { n: yf.v }));
     return bits.join(" · ");
   }
   // The status line under a link being read, shared by the add sheet and the recipe form.
   function readStatusHtml(L) {
-    if (!L || L.status === "busy") return `<span class="status busy">Reading the recipe…</span>`;
+    if (!L || L.status === "busy") return `<span class="status busy">${esc(tr("Reading the recipe…"))}</span>`;
     const r = L.r;
     if (r?.text) {
-      const extra = r.archived ? ` <span class="hint">(from the web archive's copy of ${esc(r.archived)})</span>` : "";
-      return `<span class="status ok">${icon("check")}Got it: ${esc(readSummary(r))}</span>${extra}${r.warning ? `<span class="hint readwarn">${esc(r.warning)}</span>` : ""}`;
+      const extra = r.archived ? ` <span class="hint">${esc(tr("(from the web archive's copy of {date})", { date: r.archived }))}</span>` : "";
+      return `<span class="status ok">${icon("check")}${esc(tr("Got it: {summary}", { summary: readSummary(r) }))}</span>${extra}${r.warning ? `<span class="hint readwarn">${esc(r.warning)}</span>` : ""}`;
     }
-    return `<span class="status">${esc(r?.warning || L.err || "Couldn't read this website automatically.")}</span>`;
+    return `<span class="status">${esc(r?.warning || L.err || tr("Couldn't read this website automatically."))}</span>`;
   }
   function renderLinkCard(url) {
     const list = $("#addList");
-    if (!url) { list.innerHTML = `<p class="hint err" style="padding:8px">That link doesn't look right. Copy it again from the address bar.</p>`; return; }
+    if (!url) { list.innerHTML = `<p class="hint err" style="padding:8px">${esc(tr("That link doesn't look right. Copy it again from the address bar."))}</p>`; return; }
     const existing = findRecipe(url) || (add.link?.url === url && add.link.r?.canonical ? findRecipe(add.link.r.canonical) : null);
-    if (existing) { list.innerHTML = `<p class="picksec">Already in your recipe box</p>` + pickRow(existing); return; }
+    if (existing) { list.innerHTML = `<p class="picksec">${esc(tr("Already in your recipe box"))}</p>` + pickRow(existing); return; }
     if (add.link?.url !== url) { add.link = { url, status: "busy", r: null }; fetchLink(url); }
     const L = add.link, r = L.r;
     const name = r?.title || titleFromUrl(url) || siteOf(url);
     const busy = L.status === "busy";
-    list.innerHTML = `<div class="linkcard">${r?.image ? `<div class="lpic"><img class="fade" src="${esc(r.image)}" alt="" referrerpolicy="no-referrer"></div>` : ""}<div class="lb"><small class="hint">${esc(r?.site || siteOf(url))}</small><b>${esc(name)}</b>${readStatusHtml(L)}<div class="lacts"><button type="button" class="btn primary" data-linknext>Choose a day${icon("right")}</button>${busy ? `<span class="hint">No need to wait: the recipe is saved when it's ready.</span>` : ""}</div></div></div>`;
+    list.innerHTML = `<div class="linkcard">${r?.image ? `<div class="lpic"><img class="fade" src="${esc(r.image)}" alt="" referrerpolicy="no-referrer"></div>` : ""}<div class="lb"><small class="hint">${esc(r?.site || siteOf(url))}</small><b>${esc(name)}</b>${readStatusHtml(L)}<div class="lacts"><button type="button" class="btn primary" data-linknext>${esc(tr("Choose a day"))}${icon("right")}</button>${busy ? `<span class="hint">${esc(tr("No need to wait: the recipe is saved when it's ready."))}</span>` : ""}</div></div></div>`;
   }
   async function readLink(url) {
     try {
@@ -1044,8 +1176,8 @@
     e.preventDefault();
     const url = normalizeUrl(RecipeText.findUrl(text) || "") || "";
     add.recipe = url ? findRecipe(url) : null; add.link = null;
-    fillStep2({ title: t.title || add.recipe?.title || "", url, copy: t.text, notes: "" });
-    const st = $("#fStatus"); st.className = ""; st.innerHTML = `<span class="status ok">${icon("check")}Tidied your pasted recipe: ${esc(plural(t.ingredients, "ingredient"))}, ${esc(plural(t.steps, "step"))}</span>`;
+    fillStep2({ title: t.title || add.recipe?.title || "", url, copy: fmtRecipe(t.recipe), notes: "" });
+    const st = $("#fStatus"); st.className = ""; st.innerHTML = `<span class="status ok">${icon("check")}${esc(tr("Tidied your pasted recipe: {ingredients}, {steps}", countsOf(t)))}</span>`;
     $("#fMore").open = true;
     showStep(2);
     if (!t.title) setTimeout(() => $("#fTitle").focus(), 300);
@@ -1069,7 +1201,7 @@
       const L = add.link; if (!L) return;
       add.recipe = null;
       fillStep2({ title: L.r?.title || titleFromUrl(L.url) || "", url: L.url, copy: L.r?.text || "", notes: "" });
-      const st = $("#fStatus"); st.className = ""; st.innerHTML = L.status === "busy" ? `<span class="status busy">Still reading the recipe. It's saved with the meal when it's ready.</span>` : "";
+      const st = $("#fStatus"); st.className = ""; st.innerHTML = L.status === "busy" ? `<span class="status busy">${esc(tr("Still reading the recipe. It's saved with the meal when it's ready."))}</span>` : "";
     }
     showStep(2);
   });
@@ -1077,27 +1209,28 @@
   function fillStep2({ title, url, copy, notes }) {
     const r = add.recipe, L = add.link;
     const pic = r?.hasImage ? imgTag(imgSrc(r), false) : L?.r?.image ? `<img class="fade" src="${esc(L.r.image)}" alt="" referrerpolicy="no-referrer">` : ph(title || "new");
-    $("#chosen").innerHTML = `<span class="pt">${pic}</span><span class="cn"><input class="input" id="fTitle" value="${esc(title)}" maxlength="120" aria-label="Name of the meal" placeholder="Name of the meal"><small>${url ? esc(siteOf(url)) : "Your own recipe"}</small></span>`;
+    const nameWord = esc(tr("Name of the meal"));
+    $("#chosen").innerHTML = `<span class="pt">${pic}</span><span class="cn"><input class="input" id="fTitle" value="${esc(title)}" maxlength="120" aria-label="${nameWord}" placeholder="${nameWord}"><small>${url ? esc(siteOf(url)) : esc(tr("Your own recipe"))}</small></span>`;
     $("#fUrl").value = url || "";
     $("#fCopy").value = copy || "";
     $("#fNotes").value = notes || "";
     copySummary("#fCopy", "#fCopyInfo");
     $("#fStatus").textContent = ""; $("#fStatus").className = "status";
     $("#fMore").open = false;
-    $("#step2Title").textContent = add.meal ? "Edit meal" : "When?";
+    $("#step2Title").textContent = add.meal ? tr("Edit meal") : tr("When?");
     $("#addBack").hidden = false;
     $("#deleteBtn").hidden = !add.meal;
     $("#formErr").hidden = true;
     renderDayPick(); renderSlotPick();
-    if (add.meal) $("#dayLabel").textContent = "Day";
+    if (add.meal) $("#dayLabel").textContent = tr("Day");
   }
   function renderDayPick() {
     const ti = todayIndex(), wk = add.meal ? parseIso(add.meal.week) : weekStart;
-    $("#dayPick").innerHTML = DAY_NAMES.map((n, i) => `<button type="button" class="mc${i === ti && !add.meal ? " today" : ""}" data-day="${i}" aria-pressed="${add.dayIndex === i}" aria-label="${n}"><small>${n.slice(0, 3)}</small><b>${addDays(wk, i).getDate()}</b></button>`).join("");
-    $("#saveBtn").textContent = add.meal ? "Save" : `Add to ${add.dayIndex === ti ? "today" : DAY_NAMES[add.dayIndex]}`;
+    $("#dayPick").innerHTML = DAY_NAMES.map((n, i) => `<button type="button" class="mc${i === ti && !add.meal ? " today" : ""}" data-day="${i}" aria-pressed="${add.dayIndex === i}" aria-label="${esc(upFirst(n))}"><small>${esc(DAY_SHORT[i])}</small><b>${addDays(wk, i).getDate()}</b></button>`).join("");
+    $("#saveBtn").textContent = add.meal ? tr("Save") : add.dayIndex === ti ? tr("Add to today") : tr("Add to {day}", { day: DAY_NAMES[add.dayIndex] });
   }
   function renderSlotPick() {
-    $("#slotPick").innerHTML = SLOTS.map((s) => `<button type="button" class="chip" style="--c:var(--s-${s})" data-slot="${s}" aria-pressed="${add.slot === s}">${SLOT_LABEL[s]}</button>`).join("");
+    $("#slotPick").innerHTML = SLOTS.map((s) => `<button type="button" class="chip" style="--c:var(--s-${s})" data-slot="${s}" aria-pressed="${add.slot === s}">${esc(slotName(s))}</button>`).join("");
   }
   $("#dayPick").addEventListener("click", (e) => { const b = e.target.closest("[data-day]"); if (!b) return; add.dayIndex = Number(b.dataset.day); haptic(); renderDayPick(); });
   $("#slotPick").addEventListener("click", (e) => { const b = e.target.closest("[data-slot]"); if (!b) return; add.slot = b.dataset.slot; haptic(); renderSlotPick(); });
@@ -1118,9 +1251,9 @@
     e.preventDefault();
     const err = $("#formErr"); err.hidden = true;
     const url = normalizeUrl($("#fUrl").value);
-    if (url === null) { err.textContent = "That link doesn't look right. Copy it again from the address bar."; err.hidden = false; $("#fMore").open = true; return; }
+    if (url === null) { err.textContent = tr("That link doesn't look right. Copy it again from the address bar."); err.hidden = false; $("#fMore").open = true; return; }
     const title = $("#fTitle").value.trim();
-    if (!title) { err.textContent = "Give the meal a name."; err.hidden = false; $("#fTitle").focus(); return; }
+    if (!title) { err.textContent = tr("Give the meal a name."); err.hidden = false; $("#fTitle").focus(); return; }
     const editing = add.meal;
     const m = editing || { id: newId(), cooked: false, createdAt: Date.now(), week: curIso() };
     const data = { ...mealBody({ ...m, title, url: url || "", site: url ? siteOf(url) : "", dayIndex: add.dayIndex, slot: add.slot, notes: $("#fNotes").value.trim() }) };
@@ -1146,8 +1279,8 @@
       if (!editing && m.week === curIso()) meals.push(m);
       await closeSheet(addSheet);
       renderWeek();
-      if (editing) toast("Saved");
-      else toast(`Added to ${m.dayIndex === todayIndex() ? "today" : DAY_NAMES[m.dayIndex]}`, { label: "Undo", run: () => deleteMeal(m) });
+      if (editing) toast(tr("Saved"));
+      else toast(m.dayIndex === todayIndex() ? tr("Added to today") : tr("Added to {day}", { day: DAY_NAMES[m.dayIndex] }), { label: tr("Undo"), run: () => deleteMeal(m) });
       loadRecipes(); loadWeek();
     } catch (ex) { console.error(ex); err.textContent = ex.message; err.hidden = false; }
     finally { $("#saveBtn").disabled = false; }
@@ -1160,8 +1293,8 @@
   const recipeSheet = $("#recipeSheet");
   let ed = null, rTimer = 0;
   const LISTS = { ing: "#eIngs", step: "#eSteps", tip: "#eTips" };
-  const ROW_PH = { ing: "e.g. 200 g flour", step: "What to do", tip: "A tip, a swap, how to keep it", grp: "Section, e.g. For the sauce" };
-  const ROW_NAME = { ing: "Ingredient", step: "Step", tip: "Tip" };
+  const ROW_PH = { ing: /*i18n*/ "e.g. 200 g flour", step: /*i18n*/ "What to do", tip: /*i18n*/ "A tip, a swap, how to keep it", grp: /*i18n*/ "Section, e.g. For the sauce" };
+  const ROW_NAME = { ing: /*i18n*/ "Ingredient", step: /*i18n*/ "Step", tip: /*i18n*/ "Tip" };
   const oneLine = (s) => String(s || "").replace(/\s*\n\s*/g, " ").replace(/\s{2,}/g, " ").trim();
   const capsOff = (s) => (s && s === s.toUpperCase() && /[A-Z]/.test(s) ? s.charAt(0) + s.slice(1).toLowerCase() : s || "");
   const fieldSizing = !!window.CSS?.supports?.("field-sizing", "content");
@@ -1171,9 +1304,9 @@
   function rowEl(kind, text = "", grp = false) {
     const row = document.createElement("div");
     row.className = "erow" + (grp ? " grp" : "");
-    row.innerHTML = `<button type="button" class="egrip" aria-label="Move (drag, or use the arrow keys)" title="Drag to move">${icon("grip")}</button>`
-      + `<textarea rows="1" enterkeyhint="next" placeholder="${esc(grp ? ROW_PH.grp : ROW_PH[kind])}" aria-label="${grp ? "Section name" : ROW_NAME[kind]}"></textarea>`
-      + `<button type="button" class="edel" aria-label="Remove" title="Remove">${icon("close")}</button>`;
+    row.innerHTML = `<button type="button" class="egrip" aria-label="${esc(tr("Move (drag, or use the arrow keys)"))}" title="${esc(tr("Drag to move"))}">${icon("grip")}</button>`
+      + `<textarea rows="1" enterkeyhint="next" placeholder="${esc(tr(grp ? ROW_PH.grp : ROW_PH[kind]))}" aria-label="${esc(grp ? tr("Section name") : tr(ROW_NAME[kind]))}"></textarea>`
+      + `<button type="button" class="edel" aria-label="${esc(tr("Remove"))}" title="${esc(tr("Remove"))}">${icon("close")}</button>`;
     $("textarea", row).value = text;
     return row;
   }
@@ -1210,7 +1343,7 @@
   }
   function extraEl(x = { name: "", lines: [] }) {
     const d = document.createElement("div"); d.className = "eextra";
-    d.innerHTML = `<div class="eexhead"><input class="input" maxlength="60" placeholder="Name, e.g. Equipment" aria-label="Name of this part"><button type="button" class="iconbtn ghost" data-exdel aria-label="Remove this part">${icon("trash")}</button></div><textarea class="textarea grow" rows="3" aria-label="What goes in this part" placeholder="One thing per line"></textarea>`;
+    d.innerHTML = `<div class="eexhead"><input class="input" maxlength="60" placeholder="${esc(tr("Name, e.g. Equipment"))}" aria-label="${esc(tr("Name of this part"))}"><button type="button" class="iconbtn ghost" data-exdel aria-label="${esc(tr("Remove this part"))}">${icon("trash")}</button></div><textarea class="textarea grow" rows="3" aria-label="${esc(tr("What goes in this part"))}" placeholder="${esc(tr("One thing per line"))}"></textarea>`;
     $("input", d).value = capsOff(x.name); $("textarea", d).value = (x.lines || []).join("\n");
     return d;
   }
@@ -1242,7 +1375,7 @@
     return { ...RecipeText.emptyRecipe(), description: oneLine($("#eDesc").value), yield: readYield(), times, facts: ed.keep?.facts || [],
       ingredients: readList("ing"), steps: readList("step"), notes: readList("tip").flatMap((g) => g.items), extras: readExtras() };
   }
-  const edText = () => (ed.mode === "text" ? $("#rCopy").value.trim() : RecipeText.format(readForm()).trim());
+  const edText = () => (ed.mode === "text" ? $("#rCopy").value.trim() : fmtRecipe(readForm()).trim());
   const hasContent = () => !!edText();
   function edState() {
     const p = ed.photo;
@@ -1257,7 +1390,7 @@
   // Step by step, or the whole recipe as one text (handy for typing fast or pasting).
   function setEdMode(mode) {
     if (ed.mode !== mode) {
-      if (mode === "text") $("#rCopy").value = RecipeText.format(readForm());
+      if (mode === "text") $("#rCopy").value = fmtRecipe(readForm());
       else fillForm(RecipeText.parse($("#rCopy").value));
     }
     ed.mode = mode;
@@ -1273,7 +1406,7 @@
     const src = p.kind === "file" ? p.preview : p.kind === "url" ? p.url : p.kind === "keep" && ed.recipe?.hasImage ? imgSrc(ed.recipe) : "";
     $("#ePhoto").classList.toggle("empty", !src);
     setHTML($("#ePhotoPic"), src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">` : "");
-    $("#ePhotoPickT").textContent = src ? "Change photo" : "Add a photo";
+    $("#ePhotoPickT").textContent = src ? tr("Change photo") : tr("Add a photo");
     $("#ePhotoDel").hidden = !src;
     const web = ed.link?.r?.image;
     $("#ePhotoWeb").hidden = !web || (p.kind === "url" && p.url === web);
@@ -1295,19 +1428,19 @@
   }
   async function takePhoto(file) {
     if (!file) return;
-    if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(file.name || "")) { toast("That file isn't a photo."); return; }
+    if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(file.name || "")) { toast(tr("That file isn't a photo.")); return; }
     const box = $("#ePhoto"); box.classList.add("busy");
     try {
       const blob = await shrinkPhoto(file);
       if (ed.photo.preview) URL.revokeObjectURL(ed.photo.preview);
       ed.photo = { kind: "file", blob, preview: URL.createObjectURL(blob) };
       showPhoto();
-    } catch { toast("Couldn't open that photo. Try a JPG or PNG."); }
+    } catch { toast(tr("Couldn't open that photo. Try a JPG or PNG.")); }
     finally { box.classList.remove("busy"); }
   }
   async function uploadPhoto(id, blob) {
-    const res = await fetch(`/api/recipes/${encodeURIComponent(id)}/image`, { method: "PUT", headers: { "Content-Type": blob.type || "application/octet-stream" }, body: blob });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "The photo didn't save. Try again.");
+    const res = await fetch(`/api/recipes/${encodeURIComponent(id)}/image`, { method: "PUT", headers: { "Content-Type": blob.type || "application/octet-stream", "X-Lang": WTi18n.lang }, body: blob });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || tr("The photo didn't save. Try again."));
   }
   $("#ePhotoFile").addEventListener("change", (e) => { const f = e.target.files?.[0]; e.target.value = ""; takePhoto(f); });
   $("#ePhotoDel").addEventListener("click", () => { if (ed.photo.preview) URL.revokeObjectURL(ed.photo.preview); ed.photo = { kind: "remove" }; showPhoto(); });
@@ -1333,10 +1466,10 @@
       if (!r) return;
       const untouched = edState() === ed.snapshot;
       if (r.text && (force || !hasContent())) {
-        if (force && hasContent() && !(await confirmSheet("Use the website's version?", "The ingredients, steps and details here are swapped for what the website says now. Your own notes and the photo stay as they are.", "Use it"))) return;
+        if (force && hasContent() && !(await confirmSheet(tr("Use the website's version?"), tr("The ingredients, steps and details here are swapped for what the website says now. Your own notes and the photo stay as they are."), tr("Use it")))) return;
         const before = edText();
         fillFromText(r.text);
-        if (force && before) toast("Updated from the website", { label: "Undo", run: () => fillFromText(before) });
+        if (force && before) toast(tr("Updated from the website"), { label: tr("Undo"), run: () => fillFromText(before) });
       }
       const ti = $("#rTitle"); if (r.title && (!ti.value.trim() || ti.value.trim() === titleFromUrl(url))) ti.value = r.title;
       // The website's photo is used when there is none yet, unless it was removed on purpose (then it is only offered).
@@ -1344,7 +1477,7 @@
       showPhoto();
       // Filled in by itself when the editor opened: closing without changes needs no "leave without saving?".
       if (untouched && !force && ed.recipe) ed.snapshot = edState();
-      if (!ed.recipe) { const dup = findRecipe(url) || (r.canonical ? findRecipe(r.canonical) : null); if (dup) st.insertAdjacentHTML("beforeend", `<span class="hint readwarn">“${esc(dup.title)}” is already in your recipe box with this link. Saving updates it.</span>`); }
+      if (!ed.recipe) { const dup = findRecipe(url) || (r.canonical ? findRecipe(r.canonical) : null); if (dup) st.insertAdjacentHTML("beforeend", `<span class="hint readwarn">${esc(tr("“{title}” is already in your recipe box with this link. Saving updates it.", { title: dup.title }))}</span>`); }
     } finally { $("#rFetchBtn").disabled = false; }
   }
   $("#rUrl").addEventListener("input", () => {
@@ -1357,7 +1490,7 @@
   function openRecipeForm(recipe = null, { back = null, title = "", url = "", fromMeal = "" } = {}) {
     if (ed?.photo?.preview) URL.revokeObjectURL(ed.photo.preview);
     ed = { recipe, back, fromMeal, photo: { kind: "keep" }, link: null, mode: "form", keep: null };
-    $("#rTitleH").textContent = recipe ? "Edit recipe" : "New recipe";
+    $("#rTitleH").textContent = recipe ? tr("Edit recipe") : tr("New recipe");
     $("#rUrl").value = recipe?.url || url || "";
     $("#rTitle").value = recipe?.title || title || "";
     $("#rNotes").value = recipe?.notes || "";
@@ -1379,7 +1512,7 @@
     if (!recipe) desktopFocus(url || title ? $("#rTitle") : $("#rUrl"));
     if ((recipe?.url || url) && (!recipe?.copyText || !recipe?.hasImage)) edRead(false);
   }
-  recipeSheet.beforeClose = async () => !edDirty() || (await confirmSheet("Leave without saving?", "Your changes to this recipe will be lost.", "Leave"));
+  recipeSheet.beforeClose = async () => !edDirty() || (await confirmSheet(tr("Leave without saving?"), tr("Your changes to this recipe will be lost."), tr("Leave")));
 
   // ---- typing in the lists ----
   recipeSheet.addEventListener("click", (e) => {
@@ -1404,7 +1537,7 @@
     row.remove(); countRows();
     const focusTo = prev || next;
     if (focusTo) { const ta = $("textarea", focusTo); ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); }
-    if (!quiet && text) toast(`Removed “${text.length > 28 ? text.slice(0, 26) + "…" : text}”`, { label: "Undo", run: () => { if (next?.parentElement === list) next.before(row); else list.appendChild(row); countRows(); growTA($("textarea", row)); } });
+    if (!quiet && text) toast(tr("Removed “{text}”", { text: text.length > 28 ? text.slice(0, 26) + "…" : text }), { label: tr("Undo"), run: () => { if (next?.parentElement === list) next.before(row); else list.appendChild(row); countRows(); growTA($("textarea", row)); } });
   }
   function moveRow(row, dir) {
     const sib = dir < 0 ? row.previousElementSibling : row.nextElementSibling; if (!sib) return;
@@ -1457,7 +1590,7 @@
       const before = edText(), title = $("#rTitle").value;
       fillForm(RecipeText.parse(t.text));
       if (t.title && (!title.trim() || el.id === "rTitle")) $("#rTitle").value = t.title;
-      toast(`Filled in: ${plural(t.ingredients, "ingredient")}, ${plural(t.steps, "step")}`, { label: "Undo", run: () => { fillFromText(before); $("#rTitle").value = title; } });
+      toast(tr("Filled in: {ingredients}, {steps}", countsOf(t)), { label: tr("Undo"), run: () => { fillFromText(before); $("#rTitle").value = title; } });
       return;
     }
     const row = el.closest(".erow"); if (!row) return;
@@ -1517,7 +1650,8 @@
     if (!v) { el.textContent = ""; el.hidden = true; return; }
     const p = parseCopy(v);
     el.hidden = false;
-    el.textContent = p.ings.length || p.steps.length ? `Reads as ${[p.ings.length ? plural(p.ings.length, "ingredient") : "", p.steps.length ? plural(p.steps.length, "step") : "", p.r.notes.length ? plural(p.r.notes.length, "note") : ""].filter(Boolean).join(", ")}.` : "No ingredients or steps found yet. Put them under the headings Ingredients and Method.";
+    const parts = [p.ings.length ? tn(p.ings.length, "{n} ingredient", "{n} ingredients") : "", p.steps.length ? tn(p.steps.length, "{n} step", "{n} steps") : "", p.r.notes.length ? tn(p.r.notes.length, "{n} note", "{n} notes") : ""].filter(Boolean);
+    el.textContent = p.ings.length || p.steps.length ? tr("Reads as {parts}.", { parts: parts.join(", ") }) : tr("No ingredients or steps found yet. Put them under the headings Ingredients and Method.");
   }
   // Pasting a recipe from anywhere (an app, a message, a book scan): tidy it into the saved shape.
   function tidyOnPaste(area, info, titleField) {
@@ -1528,10 +1662,10 @@
       const t = RecipeText.tidyText(text);
       if (!t.ingredients && !t.steps) return;
       e.preventDefault();
-      ta.value = t.text;
+      ta.value = fmtRecipe(t.recipe);
       const tf = $(titleField); if (t.title && tf && !tf.value.trim()) tf.value = t.title;
       copySummary(area, info);
-      toast(`Tidied: ${plural(t.ingredients, "ingredient")}, ${plural(t.steps, "step")}`);
+      toast(tr("Tidied: {ingredients}, {steps}", countsOf(t)));
     });
     $(area).addEventListener("input", () => copySummary(area, info));
   }
@@ -1552,9 +1686,9 @@
     if (!ed) return;
     const err = $("#rformErr"); err.hidden = true;
     const url = normalizeUrl($("#rUrl").value);
-    if (url === null) { err.textContent = "That link doesn't look right. Copy it again from the address bar."; err.hidden = false; $("#rUrl").focus(); return; }
+    if (url === null) { err.textContent = tr("That link doesn't look right. Copy it again from the address bar."); err.hidden = false; $("#rUrl").focus(); return; }
     const title = $("#rTitle").value.trim();
-    if (!title) { err.textContent = "Give the recipe a name."; err.hidden = false; $("#rTitle").focus(); return; }
+    if (!title) { err.textContent = tr("Give the recipe a name."); err.hidden = false; $("#rTitle").focus(); return; }
     const editing = ed.recipe;
     const same = url ? findRecipe(url) : null;
     const id = editing && (!url || (editing.url && RecipeText.urlKey(editing.url) === RecipeText.urlKey(url))) ? editing.id : same ? same.id : url ? recipeId(url) : (editing?.id || "n" + newId());
@@ -1574,7 +1708,7 @@
       const back = ed.back;
       ed.snapshot = edState();
       await closeSheet(recipeSheet, true);
-      toast(editing ? "Saved" : "Added to your recipe box");
+      toast(editing ? tr("Saved") : tr("Added to your recipe box"));
       await Promise.all([loadRecipes(), renameFrom && normTitle(renameFrom) !== normTitle(title) ? loadWeek() : null]);
       loadShared();
       if (back) openDetail(back.kind === "meal" ? back : { kind: "mine", id });
@@ -1583,9 +1717,9 @@
   });
   $("#rDeleteBtn").addEventListener("click", async () => {
     const r = ed?.recipe; if (!r) return;
-    if (!(await confirmSheet(`Remove “${r.title}”?`, "It leaves your recipe box. Meals already planned stay where they are."))) return;
-    try { await call("DELETE", `/api/recipes/${r.id}`); await closeSheet(recipeSheet, true); toast("Removed from your recipe box"); await loadRecipes(); loadShared(); }
-    catch (ex) { console.error(ex); toast("Couldn't remove it. Try again."); }
+    if (!(await confirmSheet(tr("Remove “{title}”?", { title: r.title }), tr("It leaves your recipe box. Meals already planned stay where they are.")))) return;
+    try { await call("DELETE", `/api/recipes/${r.id}`); await closeSheet(recipeSheet, true); toast(tr("Removed from your recipe box")); await loadRecipes(); loadShared(); }
+    catch (ex) { console.error(ex); toast(tr("Couldn't remove it. Try again.")); }
   });
   $("#addRecipeBtn").addEventListener("click", () => openRecipeForm());
 
@@ -1600,12 +1734,12 @@
   function recipeCard(r, isShared) {
     const key = dishKey(r), sid = isShared ? `${r.ownerId}/${r.id}` : r.id;
     const meta = isShared
-      ? [`From ${esc(r.ownerName)}`, r.url ? esc(r.site || siteOf(r.url)) : ""].filter(Boolean).join(" · ")
-      : [r.url ? esc(r.site || siteOf(r.url)) : "Your own recipe", r.timesPlanned ? `planned ${r.timesPlanned}×` : ""].filter(Boolean).join(" · ");
+      ? [esc(tr("From {name}", { name: r.ownerName })), r.url ? esc(r.site || siteOf(r.url)) : ""].filter(Boolean).join(" · ")
+      : [r.url ? esc(r.site || siteOf(r.url)) : esc(tr("Your own recipe")), r.timesPlanned ? esc(tr("planned {n}×", { n: r.timesPlanned })) : ""].filter(Boolean).join(" · ");
     return `<article class="rcard" ${isShared ? `data-sopen="${esc(sid)}"` : `data-ropen="${esc(r.id)}"`} tabindex="0" aria-label="${esc(r.title)}">
       <div class="rimg">${picFor(r, r.title)}
-        ${verdict(key) === "fav" ? `<span class="fav" title="Kid favourite">${face(1)}</span>` : ""}
-        <span class="plan"><button type="button" class="iconbtn glass" ${isShared ? `data-splan="${esc(sid)}"` : `data-plan="${esc(r.id)}"`} aria-label="Plan ${esc(r.title)}" title="Plan it">${icon("calplus")}</button></span>
+        ${verdict(key) === "fav" ? `<span class="fav" title="${esc(tr("Kid favourite"))}">${face(1)}</span>` : ""}
+        <span class="plan"><button type="button" class="iconbtn glass" ${isShared ? `data-splan="${esc(sid)}"` : `data-plan="${esc(r.id)}"`} aria-label="${esc(tr("Plan {title}", { title: r.title }))}" title="${esc(tr("Plan it"))}">${icon("calplus")}</button></span>
       </div>
       <div class="rb"><h3 class="rt">${esc(r.title)}</h3><span class="rm">${meta}</span>${ratingsFor(key).length ? `<div class="rk">${facesMini(key)}</div>` : ""}</div>
     </article>`;
@@ -1616,15 +1750,15 @@
     $("#nMine").textContent = recipes.length ? ` ${recipes.length}` : "";
     $("#nEveryone").textContent = shared.length ? ` ${shared.length}` : "";
     for (const b of $$("[data-scope]")) b.setAttribute("aria-pressed", String(b.dataset.scope === scope));
-    $("#recipesTitle").textContent = scope === "mine" ? "Your recipe box" : "Everyone's recipes";
-    $("#search").placeholder = scope === "mine" ? "Search your recipes" : "Search everyone's recipes";
+    $("#recipesTitle").textContent = scope === "mine" ? tr("Your recipe box") : tr("Everyone's recipes");
+    $("#search").placeholder = scope === "mine" ? tr("Search your recipes") : tr("Search everyone's recipes");
     $("#rfilters").hidden = scope !== "mine" || !recipes.length;
     const grid = $("#rgrid");
     grid.classList.toggle("stagger", animate);
     if (scope === "everyone") {
       const list = shared.filter(matchQ(q)).sort((a, b) => a.title.localeCompare(b.title));
       grid.innerHTML = list.length ? list.map((r) => recipeCard(r, true)).join("")
-        : `<div class="nothing">${PLATE}<strong>${q ? "No matches" : "Nothing shared yet"}</strong>${q ? "No shared recipes match that search." : "Recipes the other members share will appear here."}</div>`;
+        : `<div class="nothing">${PLATE}<strong>${esc(q ? tr("No matches") : tr("Nothing shared yet"))}</strong>${esc(q ? tr("No shared recipes match that search.") : tr("Recipes the other members share will appear here."))}</div>`;
       stagger(grid, animate);
       return;
     }
@@ -1632,14 +1766,15 @@
     const counts = { all: base.length, fav: 0, new: 0, nope: 0 };
     for (const r of base) { const v = verdict(dishKey(r)); if (v in counts) counts[v]++; }
     const chip = (k, label) => `<button type="button" class="chip" data-filter="${k}" aria-pressed="${boxFilter === k}">${label}<span class="n">${counts[k]}</span></button>`;
-    $("#chips").innerHTML = chip("all", "All") + chip("fav", `${face(1)}Kid favourites`) + chip("new", "Not rated yet") + chip("nope", `${face(-1)}Not a hit`);
+    $("#chips").innerHTML = chip("all", esc(tr("All"))) + chip("fav", `${face(1)}${esc(tr("Kid favourites"))}`) + chip("new", esc(tr("Not rated yet"))) + chip("nope", `${face(-1)}${esc(tr("Not a hit"))}`);
     const list = base.filter((r) => boxFilter === "all" || verdict(dishKey(r)) === boxFilter).sort(SORTS[$("#boxSort").value] || SORTS.recent);
     let empty = "";
     if (!list.length) {
-      empty = !recipes.length ? `<strong>Your recipe box is empty</strong>Add a recipe from any website, or plan a meal with a link and it lands here too.<div style="margin-top:16px"><button type="button" class="btn primary" data-act="newrecipe">${icon("plus")}Add a recipe</button></div>`
-        : q ? `<strong>No matches</strong>No recipes match that search.`
-        : boxFilter === "fav" ? `<strong>No kid favourites yet</strong>Open a recipe and tap the happy face when the kids love it.`
-        : boxFilter === "nope" ? `<strong>Nothing the kids dislike</strong>Nice!` : `<strong>All rated</strong>Every recipe here has been rated.`;
+      const say = (head, text) => `<strong>${esc(head)}</strong>${esc(text)}`;
+      empty = !recipes.length ? `${say(tr("Your recipe box is empty"), tr("Add a recipe from any website, or plan a meal with a link and it lands here too."))}<div style="margin-top:16px"><button type="button" class="btn primary" data-act="newrecipe">${icon("plus")}${esc(tr("Add a recipe"))}</button></div>`
+        : q ? say(tr("No matches"), tr("No recipes match that search."))
+        : boxFilter === "fav" ? say(tr("No kid favourites yet"), tr("Open a recipe and tap the happy face when the kids love it."))
+        : boxFilter === "nope" ? say(tr("Nothing the kids dislike"), tr("Nice!")) : say(tr("All rated"), tr("Every recipe here has been rated."));
     }
     grid.innerHTML = list.length ? list.map((r) => recipeCard(r, false)).join("") : `<div class="nothing">${PLATE}${empty}</div>`;
     stagger(grid, animate);
@@ -1678,7 +1813,7 @@
   function renderShop(animate = false) {
     if (!user) return;
     if (!shopCache.has(curIso())) loadShop(curIso());
-    $("#shopLabel").textContent = isThisWeek() ? "Shopping list · this week" : "Shopping list";
+    $("#shopLabel").textContent = isThisWeek() ? tr("Shopping list · this week") : tr("Shopping list");
     $("#shopRange").textContent = weekRangeText(weekStart);
     const order = meals.filter((m) => !m.cooked).sort((a, b) => a.dayIndex - b.dayIndex || bySlot(a, b));
     const cookedCount = meals.length - order.length;
@@ -1694,22 +1829,25 @@
     const ticks = shopTicks();
     const total = shopGroups.reduce((s, g) => s + g.ings.length, 0);
     const done = shopGroups.reduce((s, g) => s + g.ings.filter((_, i) => ticks.has(`${g.key}#${i}`)).length, 0);
-    $("#shopSub").textContent = loadingWeek ? "" : !meals.length ? "Nothing planned for this week yet."
-      : !order.length ? "Every meal this week is already cooked."
-      : `Everything you need for the ${plural(order.length, "meal")} still to cook${cookedCount ? ` (${cookedCount} already cooked, left out)` : ""}.${together() ? " Ticks show up for the whole family." : ""}`;
+    const need = cookedCount
+      ? tn(order.length, "Everything you need for the {n} meal still to cook ({cooked} already cooked, left out).", "Everything you need for the {n} meals still to cook ({cooked} already cooked, left out).", { cooked: cookedCount })
+      : tn(order.length, "Everything you need for the {n} meal still to cook.", "Everything you need for the {n} meals still to cook.");
+    $("#shopSub").textContent = loadingWeek ? "" : !meals.length ? tr("Nothing planned for this week yet.")
+      : !order.length ? tr("Every meal this week is already cooked.")
+      : need + (together() ? " " + tr("Ticks show up for the whole family.") : "");
     $("#shopBar").hidden = !shopGroups.length;
-    $("#shopCount").textContent = `${done} of ${total} ticked off`;
+    $("#shopCount").textContent = tr("{done} of {total} ticked off", { done, total });
     $("#shopProg").style.width = total ? `${Math.round((done / total) * 100)}%` : "0";
-    $("#shopShare").innerHTML = `${icon(navigator.share ? "share" : "copy")}${navigator.share ? "Share" : "Copy"}`;
+    $("#shopShare").innerHTML = `${icon(navigator.share ? "share" : "copy")}${esc(navigator.share ? tr("Share") : tr("Copy"))}`;
     const body = $("#shopBody");
     if (loadingWeek) { body.innerHTML = `<div class="sgroup skel" style="height:180px"></div>`; return; }
-    if (!meals.length) { body.innerHTML = `<div class="card" style="align-items:center;text-align:center">${PLATE}<h2>Nothing to buy yet</h2><p>Plan a few meals and their ingredients gather here.</p><button type="button" class="btn primary" data-act="add">${icon("plus")}Add a meal</button></div>`; return; }
+    if (!meals.length) { body.innerHTML = `<div class="card" style="align-items:center;text-align:center">${PLATE}<h2>${esc(tr("Nothing to buy yet"))}</h2><p>${esc(tr("Plan a few meals and their ingredients gather here."))}</p><button type="button" class="btn primary" data-act="add">${icon("plus")}${esc(tr("Add a meal"))}</button></div>`; return; }
     body.classList.toggle("stagger", animate);
     body.innerHTML = shopGroups.map((g) => `<section class="sgroup">
-        <div class="sh"><span class="th">${picFor(g.r, g.title)}</span><h3>${esc(g.title)}<small>${g.days.map((i) => DAY_NAMES[i]).join(", ")}</small></h3></div>
+        <div class="sh"><span class="th">${picFor(g.r, g.title)}</span><h3>${esc(g.title)}<small>${esc(upFirst(g.days.map((i) => DAY_NAMES[i]).join(", ")))}</small></h3></div>
         <div>${g.ings.map((x, i) => { const id = `${g.key}#${i}`, on = ticks.has(id); return `<label class="tick${on ? " done" : ""}"><input type="checkbox" data-shop="${esc(id)}"${on ? " checked" : ""}><span>${esc(x)}</span></label>`; }).join("")}</div>
       </section>`).join("")
-      + (missing.length ? `<p class="missing">No saved ingredients for ${missing.map((t) => `“${esc(t)}”`).join(", ")}. Check ${missing.length === 1 ? "that recipe" : "those recipes"} yourself.</p>` : "");
+      + (missing.length ? `<p class="missing">${esc(tn(missing.length, "No saved ingredients for {names}. Check that recipe yourself.", "No saved ingredients for {names}. Check those recipes yourself.", { names: missing.map((t) => `“${t}”`).join(", ") }))}</p>` : "");
     stagger(body, animate);
   }
   $("#shopBody").addEventListener("change", (e) => {
@@ -1720,7 +1858,7 @@
     haptic();
     b.closest(".tick").classList.toggle("done", b.checked);
     const total = shopGroups.reduce((s, g) => s + g.ings.length, 0);
-    $("#shopCount").textContent = `${t.size} of ${total} ticked off`;
+    $("#shopCount").textContent = tr("{done} of {total} ticked off", { done: t.size, total });
     $("#shopProg").style.width = total ? `${Math.round((t.size / total) * 100)}%` : "0";
   });
   $("#shopUntick").addEventListener("click", () => {
@@ -1730,9 +1868,9 @@
   $("#shopShare").addEventListener("click", async () => {
     const t = shopTicks();
     const text = shopGroups.map((g) => { const left = g.ings.filter((_, i) => !t.has(`${g.key}#${i}`)); return left.length ? `${g.title}\n${left.map((x) => `- ${x}`).join("\n")}` : ""; }).filter(Boolean).join("\n\n");
-    if (!text) return toast("Everything is ticked off");
-    if (navigator.share) { try { await navigator.share({ title: `Shopping list ${weekRangeText(weekStart)}`, text }); } catch {} return; }
-    navigator.clipboard.writeText(text).then(() => toast("Shopping list copied"), () => toast("Couldn't copy. Try again."));
+    if (!text) return toast(tr("Everything is ticked off"));
+    if (navigator.share) { try { await navigator.share({ title: tr("Shopping list {week}", { week: weekRangeText(weekStart) }), text }); } catch {} return; }
+    navigator.clipboard.writeText(text).then(() => toast(tr("Shopping list copied")), () => toast(tr("Couldn't copy. Try again.")));
   });
 
   // ---------- family & settings ----------
@@ -1743,6 +1881,7 @@
     renderKidEditor();
     renderFamCard(); loadFamily();
     renderAccount(); loadDevices();
+    renderPrefs();
     renderInstall();
     loadPasskeys();
     loadKeys();
@@ -1750,10 +1889,10 @@
 
   // ---------- your family: members, invites ----------
   let fam = null; // { name, owner, kids, members: [{ id, name, email, you, owner }], invites }
-  const whenShort = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const whenShort = (t) => dateFmt({ day: "numeric", month: "short" }).format(new Date(t));
   const together = () => (fam?.members.length || 1) > 1;
   const myName = () => user?.name || user?.email.split("@")[0] || "";
-  const addedByText = (name) => (together() && name ? ` · added by ${name === myName() ? "you" : name}` : "");
+  const addedByText = (name) => (together() && name ? (name === myName() ? tr("added by you") : tr("added by {name}", { name })) : "");
   async function loadFamily() {
     if (!user) return;
     try {
@@ -1771,25 +1910,26 @@
   function renderFamCard() {
     if (!user) return;
     const f = fam || { name: user.family?.name || "", owner: true, members: [{ id: user.id, name: myName(), email: user.email, you: true, owner: true }], invites: [] };
-    $("#famName").textContent = f.name || "Your family";
+    $("#famName").textContent = f.name || tr("Your family");
     $("#famRename").hidden = !!user.demo;
     $("#famMembers").innerHTML = f.members.map((m) => `<div class="member">
         <span class="kav" style="--h:${hueOf(m.id)}" aria-hidden="true">${esc(initial(m.name))}</span>
-        <span class="mtext"><b>${esc(m.name)}${m.you ? " (you)" : ""}</b><small>${m.owner && f.members.length > 1 ? "Looks after the family · " : ""}${esc(m.email)}</small></span>
-        ${m.you || user.demo || !f.owner ? "" : `<span class="macts"><button type="button" class="btn sm ghost" data-mlink="${esc(m.id)}">Sign-in link</button><button type="button" class="iconbtn ghost sm" data-mrm="${esc(m.id)}" aria-label="Remove ${esc(m.name)} from the family" title="Remove from the family">${icon("trash")}</button></span>`}
+        <span class="mtext"><b>${esc(m.you ? tr("{name} (you)", { name: m.name }) : m.name)}</b><small>${m.owner && f.members.length > 1 ? `${esc(tr("Looks after the family"))} · ` : ""}${esc(m.email)}</small></span>
+        ${m.you || user.demo || !f.owner ? "" : `<span class="macts"><button type="button" class="btn sm ghost" data-mlink="${esc(m.id)}">${esc(tr("Sign-in link"))}</button><button type="button" class="iconbtn ghost sm" data-mrm="${esc(m.id)}" aria-label="${esc(tr("Remove {name} from the family", { name: m.name }))}" title="${esc(tr("Remove from the family"))}">${icon("trash")}</button></span>`}
       </div>`).join("");
     const inv = f.invites || [];
     $("#famInvites").hidden = !inv.length;
-    $("#famInvites").innerHTML = inv.length ? `<p class="colhead">Invites not used yet</p>` + inv.map((i) => `<div class="keyrow"><span class="meta">Made by <strong>${esc(i.by || "someone")}</strong> on ${whenShort(i.createdAt)} · works until ${whenShort(i.expiresAt)}</span><button type="button" class="iconbtn ghost" data-invrm="${esc(i.id)}" aria-label="Cancel this invite" title="Cancel this invite">${icon("trash")}</button></div>`).join("") : "";
+    const cancelWord = esc(tr("Cancel this invite"));
+    $("#famInvites").innerHTML = inv.length ? `<p class="colhead">${esc(tr("Invites not used yet"))}</p>` + inv.map((i) => `<div class="keyrow"><span class="meta">${htmlFill(tr("Made by {name} on {date} · works until {until}"), { name: `<strong>${esc(i.by || tr("someone"))}</strong>`, date: esc(whenShort(i.createdAt)), until: esc(whenShort(i.expiresAt)) })}</span><button type="button" class="iconbtn ghost" data-invrm="${esc(i.id)}" aria-label="${cancelWord}" title="${cancelWord}">${icon("trash")}</button></div>`).join("") : "";
     $("#famActs").hidden = !!user.demo;
     const others = f.members.length > 1;
-    $("#famFoot").innerHTML = user.demo ? "In your own account, invite the people you cook with here, so you all plan the same week."
-      : others ? `Moving out, or set up by mistake? <button type="button" class="linkbtn" id="leaveBtn">Leave ${esc(f.name || "this family")}</button>`
-      : "Invite your partner, a grandparent or the babysitter: they see the week, and can plan, cook and rate too.";
+    $("#famFoot").innerHTML = user.demo ? esc(tr("In your own account, invite the people you cook with here, so you all plan the same week."))
+      : others ? htmlFill(tr("Moving out, or set up by mistake? {button}"), { button: `<button type="button" class="linkbtn" id="leaveBtn">${esc(f.name ? tr("Leave {family}", { family: f.name }) : tr("Leave this family"))}</button>` })
+      : esc(tr("Invite your partner, a grandparent or the babysitter: they see the week, and can plan, cook and rate too."));
   }
   function showLink({ title, text, note, link, shareText }) {
     $("#lTitle").textContent = title; $("#lText").textContent = text; $("#lNote").textContent = note; $("#lLink").textContent = link;
-    $("#lCopy").onclick = () => navigator.clipboard.writeText(link).then(() => toast("Link copied"), () => toast("Couldn't copy. Select the link and copy it."));
+    $("#lCopy").onclick = () => navigator.clipboard.writeText(link).then(() => toast(tr("Link copied")), () => toast(tr("Couldn't copy. Select the link and copy it.")));
     $("#lShare").hidden = !navigator.share;
     $("#lShare").onclick = () => navigator.share({ title, text: shareText, url: link }).catch(() => {});
     openSheet($("#linkSheet"));
@@ -1798,13 +1938,13 @@
     const b = $("#inviteBtn"); b.disabled = true;
     try {
       const d = await call("POST", "/api/invites");
-      const name = fam?.name || "our family";
+      const family = fam?.name || "";
       showLink({
-        title: `Invite someone to ${fam?.name || "your family"}`,
-        text: "Send this link to the person you'd like to add. When they open it, they create an account (or sign in) and join your family straight away.",
-        note: `It works once, until ${whenShort(d.expiresAt)}. Lost it? Cancel it below and make a new one.`,
+        title: family ? tr("Invite someone to {family}", { family }) : tr("Invite someone to your family"),
+        text: tr("Send this link to the person you'd like to add. When they open it, they create an account (or sign in) and join your family straight away."),
+        note: tr("It works once, until {date}. Lost it? Cancel it below and make a new one.", { date: whenShort(d.expiresAt) }),
         link: `${location.origin}/#join=${d.token}`,
-        shareText: `Join ${name} on The Weekly Table, so we plan our meals together.`,
+        shareText: family ? tr("Join {family} on The Weekly Table, so we plan our meals together.", { family }) : tr("Join our family on The Weekly Table, so we plan our meals together."),
       });
       loadFamily();
     } catch (e) { toast(e.message); }
@@ -1815,35 +1955,37 @@
     const ds = t.dataset, m = fam?.members.find((x) => x.id === (ds.mlink || ds.mrm));
     try {
       if (t.id === "famRename") {
-        return formSheet({ title: "Rename your family", fields: [{ label: "Family name", value: fam?.name || "", max: 60 }],
-          async submit([name]) { const d = await call("PUT", "/api/family", { name }); fam.name = d.name; user.family.name = d.name; renderFamCard(); toast("Saved"); } });
+        return formSheet({ title: tr("Rename your family"), fields: [{ label: tr("Family name"), value: fam?.name || "", max: 60 }],
+          async submit([name]) { const d = await call("PUT", "/api/family", { name }); fam.name = d.name; user.family.name = d.name; renderFamCard(); toast(tr("Saved")); } });
       }
       if (ds.mlink && m) {
         const d = await call("POST", `/api/family/members/${encodeURIComponent(m.id)}/signin-link`);
         return showLink({
-          title: `A sign-in link for ${m.name}`,
-          text: `If ${m.name} can't get in, send them this. It signs them in and asks them to choose a new password.`,
-          note: `It works once, within a day. Only send it to ${m.name}: anyone with the link can sign in as them.`,
+          title: tr("A sign-in link for {name}", { name: m.name }),
+          text: tr("If {name} can't get in, send them this. It signs them in and asks them to choose a new password.", { name: m.name }),
+          note: tr("It works once, within a day. Only send it to {name}: anyone with the link can sign in as them.", { name: m.name }),
           link: `${location.origin}/#signin=${d.token}`,
-          shareText: "Here's a link to get back into The Weekly Table.",
+          shareText: tr("Here's a link to get back into The Weekly Table."),
         });
       }
       if (ds.mrm && m) {
-        if (!(await confirmSheet(`Remove ${m.name}?`, `${m.name} keeps their account but starts again with an empty week. Everything planned and saved here stays with ${fam.name || "the family"}.`))) return;
+        const stays = fam.name ? tr("{name} keeps their account but starts again with an empty week. Everything planned and saved here stays with {family}.", { name: m.name, family: fam.name })
+          : tr("{name} keeps their account but starts again with an empty week. Everything planned and saved here stays with the family.", { name: m.name });
+        if (!(await confirmSheet(tr("Remove {name}?", { name: m.name }), stays))) return;
         await call("DELETE", `/api/family/members/${encodeURIComponent(m.id)}`);
-        toast(`${m.name} was removed`); return loadFamily();
+        toast(tr("{name} was removed", { name: m.name })); return loadFamily();
       }
-      if (ds.invrm) { await call("DELETE", `/api/invites/${encodeURIComponent(ds.invrm)}`); toast("Invite cancelled"); return loadFamily(); }
+      if (ds.invrm) { await call("DELETE", `/api/invites/${encodeURIComponent(ds.invrm)}`); toast(tr("Invite cancelled")); return loadFamily(); }
       if (t.id === "leaveBtn") {
-        if (!(await confirmSheet(`Leave ${fam?.name || "this family"}?`, "You'll start again with an empty week and recipe box of your own. Everything planned and saved here stays with the family.", "Leave"))) return;
+        if (!(await confirmSheet(fam?.name ? tr("Leave {family}?", { family: fam.name }) : tr("Leave this family?"), tr("You'll start again with an empty week and recipe box of your own. Everything planned and saved here stays with the family."), tr("Leave")))) return;
         const d = await call("POST", "/api/family/leave");
-        showSignedIn(d.user); location.hash = "#family"; toast("You've left the family");
+        showSignedIn(d.user); location.hash = "#family"; toast(tr("You've left the family"));
       }
     } catch (ex) { toast(ex.message); }
   });
 
   // A small form in a sheet: rename, change name or email, confirm with a password.
-  function formSheet({ title, text = "", fields, ok = "Save", danger = false, submit }) {
+  function formSheet({ title, text = "", fields, ok = tr("Save"), danger = false, submit }) {
     const d = $("#formSheet");
     $("#fTitle").textContent = title; $("#fText").textContent = text; $("#fText").hidden = !text;
     $("#fUser").value = user?.email || "";
@@ -1864,8 +2006,9 @@
 
   // ---------- your account ----------
   function renderAccount() {
-    $("#setWho").innerHTML = user.demo ? `You're trying the <strong>demo</strong>. Change anything you like: this copy is only yours, and it's cleared when you sign out or after a day.`
-      : `Signed in as <strong>${esc(user.name || user.email)}</strong>${user.name ? ` (${esc(user.email)})` : ""}`;
+    $("#setWho").innerHTML = user.demo ? htmlFill(tr("You're trying the {demo}. Change anything you like: this copy is only yours, and it's cleared when you sign out or after a day."), { demo: `<strong>${esc(tr("demo"))}</strong>` })
+      : user.name ? htmlFill(tr("Signed in as {name} ({email})"), { name: `<strong>${esc(user.name)}</strong>`, email: esc(user.email) })
+      : htmlFill(tr("Signed in as {name}"), { name: `<strong>${esc(user.email)}</strong>` });
     for (const id of ["#accEdit", "#delLine", "#exportBtn"]) $(id).hidden = !!user.demo;
     $("#meBtn").textContent = initial(user.name || user.email);
   }
@@ -1875,47 +2018,48 @@
     try {
       const n = (await call("GET", "/api/account/devices")).others;
       line.hidden = !n;
-      line.innerHTML = n ? `You're also signed in on ${plural(n, "other device")}. Lost a phone? <button type="button" class="linkbtn" id="signOutOthers">Sign ${n === 1 ? "it" : "them"} out</button>` : "";
+      line.innerHTML = n ? `${esc(tn(n, "You're also signed in on {n} other device. Lost a phone?", "You're also signed in on {n} other devices. Lost a phone?"))} <button type="button" class="linkbtn" id="signOutOthers">${esc(tn(n, "Sign it out", "Sign them out"))}</button>` : "";
     } catch (e) { console.error(e); }
   }
   $("#devLine").addEventListener("click", async (e) => {
     if (e.target.id !== "signOutOthers") return;
-    try { const d = await call("POST", "/api/account/signout-others"); toast(d.signedOut ? `Signed out of ${plural(d.signedOut, "other device")}` : "No other devices"); loadDevices(); }
+    try { const d = await call("POST", "/api/account/signout-others"); toast(d.signedOut ? tn(d.signedOut, "Signed out of {n} other device", "Signed out of {n} other devices") : tr("No other devices")); loadDevices(); }
     catch (ex) { toast(ex.message); }
   });
-  const accountSaved = (u) => { user = { ...user, ...u }; kids = user.kids || kids; renderAccount(); loadFamily(); toast("Saved"); };
-  $("#nameBtn").addEventListener("click", () => formSheet({ title: "Change your name", text: "This is how you show up for the rest of your family.",
-    fields: [{ label: "Your name", value: user.name || "", autocomplete: "name", max: 80 }],
+  const accountSaved = (u) => { user = { ...user, ...u }; kids = user.kids || kids; renderAccount(); loadFamily(); toast(tr("Saved")); };
+  $("#nameBtn").addEventListener("click", () => formSheet({ title: tr("Change your name"), text: tr("This is how you show up for the rest of your family."),
+    fields: [{ label: tr("Your name"), value: user.name || "", autocomplete: "name", max: 80 }],
     async submit([name]) { accountSaved((await call("PUT", "/api/account", { name })).user); } }));
-  $("#emailBtn").addEventListener("click", () => formSheet({ title: "Change your email", text: "You sign in with this email. To keep your account safe, type your password too.",
-    fields: [{ label: "New email", type: "email", value: user.email, autocomplete: "email" }, { label: "Your password", type: "password", autocomplete: "current-password" }],
+  $("#emailBtn").addEventListener("click", () => formSheet({ title: tr("Change your email"), text: tr("You sign in with this email. To keep your account safe, type your password too."),
+    fields: [{ label: tr("New email"), type: "email", value: user.email, autocomplete: "email" }, { label: tr("Your password"), type: "password", autocomplete: "current-password" }],
     async submit([email, current]) { accountSaved((await call("PUT", "/api/account", { email, current })).user); } }));
   $("#exportBtn").addEventListener("click", () => {
     const a = document.createElement("a"); a.href = "/api/export"; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
-    toast("Downloading your recipes, meals and ratings");
+    toast(tr("Downloading your recipes, meals and ratings"));
   });
   $("#tellBtn").addEventListener("click", async () => {
-    const text = "We plan our family meals with The Weekly Table: the week, every recipe we love, and what the kids actually eat. It's free.";
+    const text = tr("We plan our family meals with The Weekly Table: the week, every recipe we love, and what the kids actually eat. It's free.");
     if (navigator.share) { try { await navigator.share({ title: "The Weekly Table", text, url: location.origin }); } catch {} return; }
-    navigator.clipboard.writeText(`${text} ${location.origin}`).then(() => toast("Copied. Paste it in a message to a friend."), () => toast("Couldn't copy. Try again."));
+    navigator.clipboard.writeText(`${text} ${location.origin}`).then(() => toast(tr("Copied. Paste it in a message to a friend.")), () => toast(tr("Couldn't copy. Try again.")));
   });
   $("#deleteBtn").addEventListener("click", () => {
     const others = together();
     formSheet({
-      title: "Delete your account?",
-      text: others ? `Your account is deleted and you're signed out everywhere. ${fam.name || "Your family"} keeps the week, the recipes and the kids' ratings for everyone else.`
-        : "This deletes your account and everything in it: your week, your recipe box and the kids' ratings. It can't be undone. Download your data first if you'd like a copy.",
-      fields: [{ label: "Type your password to confirm", type: "password", autocomplete: "current-password" }],
-      ok: "Delete my account", danger: true,
-      async submit([current]) { await call("DELETE", "/api/account", { current }); user = null; showSignedOut(); toast("Your account is deleted"); },
+      title: tr("Delete your account?"),
+      text: !others ? tr("This deletes your account and everything in it: your week, your recipe box and the kids' ratings. It can't be undone. Download your data first if you'd like a copy.")
+        : fam.name ? tr("Your account is deleted and you're signed out everywhere. {family} keeps the week, the recipes and the kids' ratings for everyone else.", { family: fam.name })
+        : tr("Your account is deleted and you're signed out everywhere. Your family keeps the week, the recipes and the kids' ratings for everyone else."),
+      fields: [{ label: tr("Type your password to confirm"), type: "password", autocomplete: "current-password" }],
+      ok: tr("Delete my account"), danger: true,
+      async submit([current]) { await call("DELETE", "/api/account", { current }); user = null; showSignedOut(); toast(tr("Your account is deleted")); },
     });
   });
   function renderKidEditor() {
     $("#kidList").innerHTML = kidDraft.length ? kidDraft.map((k, i) => `<div class="kidedit">
       <span class="kav" style="--h:${hueOf(k.id)}" aria-hidden="true">${esc(initial(k.name))}</span>
-      <input class="input" type="text" value="${esc(k.name)}" data-kidname="${i}" maxlength="40" placeholder="Child's name" aria-label="Child's name" enterkeyhint="done">
-      <button type="button" class="iconbtn ghost" data-kidrm="${i}" aria-label="Remove ${esc(k.name || "this child")}" title="Remove">${icon("trash")}</button>
-    </div>`).join("") : `<p class="hint">No names yet.</p>`;
+      <input class="input" type="text" value="${esc(k.name)}" data-kidname="${i}" maxlength="40" placeholder="${esc(tr("Child's name"))}" aria-label="${esc(tr("Child's name"))}" enterkeyhint="done">
+      <button type="button" class="iconbtn ghost" data-kidrm="${i}" aria-label="${esc(k.name ? tr("Remove {name}", { name: k.name }) : tr("Remove this child"))}" title="${esc(tr("Remove"))}">${icon("trash")}</button>
+    </div>`).join("") : `<p class="hint">${esc(tr("No names yet."))}</p>`;
   }
   async function saveKids() {
     const next = kidDraft.map((k) => ({ id: k.id, name: k.name.trim() })).filter((k) => k.name);
@@ -1924,7 +2068,7 @@
       kids = (await call("PUT", "/api/family", { kids: next })).kids;
       user.kids = kids;
       kidDraft = kids.map((k) => ({ ...k })).concat(kidDraft.filter((k) => !k.name.trim()));
-      renderKidEditor(); toast("Saved");
+      renderKidEditor(); toast(tr("Saved"));
       await loadRatings();
     } catch (e) { console.error(e); toast(e.message); }
   }
@@ -1949,13 +2093,13 @@
   $("#kidList").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-kidrm]"); if (!b) return;
     const k = kidDraft[b.dataset.kidrm];
-    if (k.name.trim() && kids.some((x) => x.id === k.id) && !(await confirmSheet(`Remove ${k.name}?`, `Their meal ratings will be deleted too.`))) return;
+    if (k.name.trim() && kids.some((x) => x.id === k.id) && !(await confirmSheet(tr("Remove {name}?", { name: k.name }), tr("Their meal ratings will be deleted too.")))) return;
     kidDraft.splice(kidDraft.indexOf(k), 1); renderKidEditor(); saveKids();
   });
   // A new password: after a one-time sign-in link (no old password needed), or from Account.
   function openPasswordSheet(viaLink) {
-    $("#pwIntro").textContent = viaLink ? "You're signed in. Choose a new password so you can sign in again next time. Let your browser save it for you."
-      : "Enter your current password, then the new one. Other devices will need to sign in again with the new one.";
+    $("#pwIntro").textContent = viaLink ? tr("You're signed in. Choose a new password so you can sign in again next time. Let your browser save it for you.")
+      : tr("Enter your current password, then the new one. Other devices will need to sign in again with the new one.");
     $("#pwCurField").hidden = viaLink;
     $("#pwUser").value = user?.email || "";
     $("#pwCur").value = ""; $("#pwNew").value = ""; $("#pwErr").hidden = true;
@@ -1967,12 +2111,12 @@
     e.preventDefault();
     const err = $("#pwErr"); err.hidden = true;
     const password = $("#pwNew").value;
-    if (password.length < 6) { err.textContent = "Choose a password with at least 6 characters."; err.hidden = false; $("#pwNew").focus(); return; }
+    if (password.length < 6) { err.textContent = tr("Choose a password with at least 6 characters."); err.hidden = false; $("#pwNew").focus(); return; }
     $("#pwSave").disabled = true;
     try {
       await call("POST", "/api/password", { password, current: $("#pwCur").value });
       await closeSheet($("#pwSheet"));
-      toast("Password saved");
+      toast(tr("Password saved"));
     } catch (ex) { err.textContent = ex.message; err.hidden = false; }
     finally { $("#pwSave").disabled = false; }
   });
@@ -1986,8 +2130,8 @@
     const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     $("#installCard").hidden = standalone || (!installEvt && !ios);
-    $("#installText").textContent = installEvt ? "Install The Weekly Table to open it like an app, full screen, straight from your home screen."
-      : "In Safari, tap the Share button, then “Add to Home Screen”. It then opens like an app, full screen.";
+    $("#installText").textContent = installEvt ? tr("Install The Weekly Table to open it like an app, full screen, straight from your home screen.")
+      : tr("In Safari, tap the Share button, then “Add to Home Screen”. It then opens like an app, full screen.");
     $("#installBtn").hidden = !installEvt;
   }
   $("#installBtn").addEventListener("click", async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch {} installEvt = null; renderInstall(); });
@@ -1996,8 +2140,8 @@
   async function loadKeys() {
     let keys = [];
     try { keys = (await call("GET", "/api/tokens")).tokens; } catch (e) { console.error(e); }
-    const when = (t) => t ? new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "never";
-    $("#keys").innerHTML = keys.map((k) => `<div class="keyrow"><span class="meta"><strong>${esc(k.name)}</strong> · created ${when(k.createdAt)} · last used ${when(k.lastUsed)}</span><button type="button" class="iconbtn ghost" data-delkey="${esc(k.id)}" aria-label="Remove this key" title="Remove">${icon("trash")}</button></div>`).join("");
+    const when = (t) => (t ? dateFmt({ day: "numeric", month: "short", year: "numeric" }).format(new Date(t)) : tr("never"));
+    $("#keys").innerHTML = keys.map((k) => `<div class="keyrow"><span class="meta"><strong>${esc(k.name)}</strong> · ${esc(tr("created {date}", { date: when(k.createdAt) }))} · ${esc(tr("last used {date}", { date: when(k.lastUsed) }))}</span><button type="button" class="iconbtn ghost" data-delkey="${esc(k.id)}" aria-label="${esc(tr("Remove this key"))}" title="${esc(tr("Remove"))}">${icon("trash")}</button></div>`).join("");
   }
   $("#newKeyBtn").addEventListener("click", async () => {
     const name = $("#keyName").value.trim() || "Claude Code";
@@ -2005,15 +2149,15 @@
       const d = await call("POST", "/api/tokens", { name });
       const cmd = `claude mcp add --transport http weekly-table ${location.origin}/mcp --header "Authorization: Bearer ${d.token}"`;
       $("#kKey").textContent = d.token; $("#kCmd").textContent = cmd;
-      $("#kCopyKey").onclick = () => navigator.clipboard.writeText(d.token).then(() => toast("Key copied"));
-      $("#kCopyCmd").onclick = () => navigator.clipboard.writeText(cmd).then(() => toast("Command copied"));
+      $("#kCopyKey").onclick = () => navigator.clipboard.writeText(d.token).then(() => toast(tr("Key copied")));
+      $("#kCopyCmd").onclick = () => navigator.clipboard.writeText(cmd).then(() => toast(tr("Command copied")));
       openSheet($("#keySheet")); loadKeys();
     } catch (e) { console.error(e); toast(e.message); }
   });
   $("#keys").addEventListener("click", async (e) => {
     const t = e.target.closest("[data-delkey]"); if (!t) return;
-    if (!(await confirmSheet("Remove this key?", "Anything using it, like Claude, stops working until you create a new one."))) return;
-    try { await call("DELETE", `/api/tokens/${t.dataset.delkey}`); loadKeys(); toast("Key removed"); } catch (ex) { console.error(ex); toast(ex.message); }
+    if (!(await confirmSheet(tr("Remove this key?"), tr("Anything using it, like Claude, stops working until you create a new one.")))) return;
+    try { await call("DELETE", `/api/tokens/${t.dataset.delkey}`); loadKeys(); toast(tr("Key removed")); } catch (ex) { console.error(ex); toast(ex.message); }
   });
 
   // ---------- page-wide taps ----------
@@ -2073,8 +2217,8 @@
   }, 3 * 60e3);
   // Some browsers (Dia, for one) take the request and never open their passkey box, so the tap would
   // seem to do nothing. A box that opens takes the focus off the page: no blur means nothing came up.
-  const PK_NOBOX_MAKE = "Nothing popping up? Some browsers, like Dia, can't make passkeys yet. Open The Weekly Table in Safari or Chrome to add one.";
-  const PK_NOBOX_USE = "Nothing popping up? Some browsers, like Dia, can't use passkeys yet. Sign in with your password, or open The Weekly Table in Safari or Chrome.";
+  const PK_NOBOX_MAKE = /*i18n*/ "Nothing popping up? Some browsers, like Dia, can't make passkeys yet. Open The Weekly Table in Safari or Chrome to add one.";
+  const PK_NOBOX_USE = /*i18n*/ "Nothing popping up? Some browsers, like Dia, can't use passkeys yet. Sign in with your password, or open The Weekly Table in Safari or Chrome.";
   function pkWatch(onSilent) {
     let shown = false;
     const onBlur = () => { shown = true; };
@@ -2090,8 +2234,8 @@
   function deviceName() {
     const ua = navigator.userAgent;
     const dev = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iPad"
-      : /Android/.test(ua) ? "Android phone" : /Mac OS X|Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows computer"
-      : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux computer" : "This device";
+      : /Android/.test(ua) ? tr("Android phone") : /Mac OS X|Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? tr("Windows computer")
+      : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? tr("Linux computer") : tr("This device");
     const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
     return br && !/iPhone|iPad/.test(dev) ? `${dev}, ${br}` : dev;
   }
@@ -2119,16 +2263,16 @@
     try {
       if (!o) o = (await call("POST", pkUrl("use"))).publicKey;
       if (ctl.signal.aborted) return;
-      if (!fromAutofill) stop = pkWatch(() => { if (pkCtl === ctl) { err.textContent = PK_NOBOX_USE; err.hidden = false; } });
+      if (!fromAutofill) stop = pkWatch(() => { if (pkCtl === ctl) { err.textContent = tr(PK_NOBOX_USE); err.hidden = false; } });
       cred = await navigator.credentials.get({ publicKey: { ...o, challenge: unb64u(o.challenge) }, signal: ctl.signal, ...(fromAutofill ? { mediation: "conditional" } : {}) });
     } catch (e) {
       const noBox = stop();
       if (ctl.signal.aborted || e.name === "AbortError") return;
       if (!fromAutofill) {
         err.textContent = e.status ? e.message
-          : e.name !== "NotAllowedError" ? "Passkeys don't work in this browser. Sign in with your password."
-          : !noBox ? "No passkey was used. Try again, or sign in with your password."
-          : late ? "Ready now. Tap Sign in with a passkey again." : PK_NOBOX_USE;
+          : e.name !== "NotAllowedError" ? tr("Passkeys don't work in this browser. Sign in with your password.")
+          : !noBox ? tr("No passkey was used. Try again, or sign in with your password.")
+          : late ? tr("Ready now. Tap Sign in with a passkey again.") : tr(PK_NOBOX_USE);
         err.hidden = false;
         pkArm();
       }
@@ -2156,14 +2300,14 @@
   async function addPasskey() {
     const note = $("#pkNote"); note.hidden = true;
     // Said under the button in Family & settings, or as a toast when the offer after signing in asked.
-    const say = (msg) => { if ($("#pkCard").offsetParent) { note.textContent = msg; note.hidden = false; } else toast(msg, { label: "OK", run() {} }); };
+    const say = (msg) => { if ($("#pkCard").offsetParent) { note.textContent = msg; note.hidden = false; } else toast(msg, { label: tr("OK"), run() {} }); };
     pkMakeCtl?.abort(); // a second tap replaces a request the browser never answered
     const ctl = new AbortController(); pkMakeCtl = ctl;
     let o = pkTake("make"), cred, stop = () => false;
     const late = !o;
     try {
       if (!o) o = (await call("POST", pkUrl("make"))).publicKey;
-      stop = pkWatch(() => { if (pkMakeCtl === ctl) say(PK_NOBOX_MAKE); });
+      stop = pkWatch(() => { if (pkMakeCtl === ctl) say(tr(PK_NOBOX_MAKE)); });
       cred = await navigator.credentials.create({ signal: ctl.signal, publicKey: {
         ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
         excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: unb64u(c.id) })),
@@ -2172,12 +2316,12 @@
       const noBox = stop();
       pkWarm("make");
       if (ctl.signal.aborted) return;
-      if (e.name === "InvalidStateError") return toast("This device already has a passkey for you.");
+      if (e.name === "InvalidStateError") return toast(tr("This device already has a passkey for you."));
       if (e.name === "NotAllowedError" || e.name === "AbortError") { // cancelled, unless no box ever opened
-        if (noBox) say(late ? "Ready now. Tap Add a passkey again." : PK_NOBOX_MAKE);
+        if (noBox) say(late ? tr("Ready now. Tap Add a passkey again.") : tr(PK_NOBOX_MAKE));
         return;
       }
-      return say(e.status ? e.message : "This browser couldn't make a passkey. Try Safari or Chrome.");
+      return say(e.status ? e.message : tr("This browser couldn't make a passkey. Try Safari or Chrome."));
     } finally { stop(); if (pkMakeCtl === ctl) pkMakeCtl = null; }
     note.hidden = true;
     pkWarm("make");
@@ -2189,12 +2333,12 @@
         transports: r.getTransports?.() || [], name: deviceName(),
       });
       renderPasskeys(d.passkeys);
-      toast("Passkey added. Next time, sign in with it.");
+      toast(tr("Passkey added. Next time, sign in with it."));
     } catch (ex) { toast(ex.message); }
   }
   function renderPasskeys(list) {
-    const when = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-    $("#pkList").innerHTML = list.map((k) => `<div class="keyrow"><span class="meta"><strong>${esc(k.name)}</strong> · added ${when(k.createdAt)}${k.lastUsed ? ` · last used ${when(k.lastUsed)}` : ""}</span><button type="button" class="iconbtn ghost" data-delpk="${esc(k.id)}" aria-label="Remove this passkey" title="Remove">${icon("trash")}</button></div>`).join("");
+    const when = (t) => dateFmt({ day: "numeric", month: "short", year: "numeric" }).format(new Date(t));
+    $("#pkList").innerHTML = list.map((k) => `<div class="keyrow"><span class="meta"><strong>${esc(k.name)}</strong> · ${esc(tr("added {date}", { date: when(k.createdAt) }))}${k.lastUsed ? ` · ${esc(tr("last used {date}", { date: when(k.lastUsed) }))}` : ""}</span><button type="button" class="iconbtn ghost" data-delpk="${esc(k.id)}" aria-label="${esc(tr("Remove this passkey"))}" title="${esc(tr("Remove"))}">${icon("trash")}</button></div>`).join("");
   }
   async function loadPasskeys() {
     const card = $("#pkCard");
@@ -2207,8 +2351,8 @@
   $("#pkList").addEventListener("click", async (e) => {
     const t = e.target.closest("[data-delpk]"); if (!t) return;
     const id = t.dataset.delpk;
-    if (!(await confirmSheet("Remove this passkey?", "It won't sign you in anymore. You can add a new one any time."))) return;
-    try { renderPasskeys((await call("DELETE", `/api/passkeys/${id}`)).passkeys); forgetPasskey(id); toast("Passkey removed"); }
+    if (!(await confirmSheet(tr("Remove this passkey?"), tr("It won't sign you in anymore. You can add a new one any time.")))) return;
+    try { renderPasskeys((await call("DELETE", `/api/passkeys/${id}`)).passkeys); forgetPasskey(id); toast(tr("Passkey removed")); }
     catch (ex) { toast(ex.message); }
   });
   // Asked once per device, after signing in with a password, where the device can unlock with Face ID or a fingerprint.
@@ -2223,7 +2367,7 @@
     pkWarm("make");
     setTimeout(() => {
       if (!user || $$("dialog[open]").length) return;
-      confirmSheet("Sign in faster next time?", "Add a passkey and you'll sign in with Face ID, your fingerprint or your phone's code. No password to type.", "Add a passkey", addPasskey, "Not now");
+      confirmSheet(tr("Sign in faster next time?"), tr("Add a passkey and you'll sign in with Face ID, your fingerprint or your phone's code. No password to type."), tr("Add a passkey"), addPasskey, tr("Not now"));
     }, 1400);
   }
 
@@ -2232,13 +2376,13 @@
   function setMode(m) {
     mode = m;
     $("#nameField").hidden = m !== "signup";
-    $("#authTitle").textContent = m === "signup" ? "Create your account" : "Welcome back";
-    $("#authIntro").textContent = m === "signup" ? "Free. Your week stays within your family. Recipes you save are shared with other families unless you say otherwise." : "Sign in to see your week and your recipe box on any device.";
+    $("#authTitle").textContent = m === "signup" ? tr("Create your account") : tr("Welcome back");
+    $("#authIntro").textContent = m === "signup" ? tr("Free. Your week stays within your family. Recipes you save are shared with other families unless you say otherwise.") : tr("Sign in to see your week and your recipe box on any device.");
     $("#forgotHint").hidden = m === "signup" || mailOn;
     $("#forgotRow").hidden = m === "signup" || !mailOn;
     $("#authOk").hidden = true;
-    $("#authSubmit").textContent = m === "signup" ? "Create account" : "Sign in";
-    $("#switchRow").innerHTML = m === "signup" ? `Already have an account? <button type="button" class="linkbtn" id="toSignIn">Sign in</button>` : `New here? <button type="button" class="linkbtn" id="toSignUp">Create an account</button>`;
+    $("#authSubmit").textContent = m === "signup" ? tr("Create account") : tr("Sign in");
+    $("#switchRow").innerHTML = m === "signup" ? `${esc(tr("Already have an account?"))} <button type="button" class="linkbtn" id="toSignIn">${esc(tr("Sign in"))}</button>` : `${esc(tr("New here?"))} <button type="button" class="linkbtn" id="toSignUp">${esc(tr("Create an account"))}</button>`;
     $("#aPass").autocomplete = m === "signup" ? "new-password" : "current-password";
     $("#aEmail").autocomplete = m === "signup" ? "email" : "username webauthn"; // "webauthn": passkeys show up in its suggestions
     $("#authErr").hidden = true;
@@ -2248,14 +2392,14 @@
   $("#landing").addEventListener("click", (e) => { if (e.target.id === "toSignUp") setMode("signup"); if (e.target.id === "toSignIn") setMode("signin"); });
   // Forgot your password? A link to choose a new one arrives by email (when the app has email set up).
   $("#forgotBtn").addEventListener("click", () => formSheet({
-    title: "Forgot your password?",
-    text: "Type the email you sign in with. We'll send you a link to choose a new password.",
-    fields: [{ label: "Email", type: "email", value: $("#aEmail").value.trim(), autocomplete: "email", placeholder: "you@example.com" }],
-    ok: "Send me a link",
+    title: tr("Forgot your password?"),
+    text: tr("Type the email you sign in with. We'll send you a link to choose a new password."),
+    fields: [{ label: tr("Email"), type: "email", value: $("#aEmail").value.trim(), autocomplete: "email", placeholder: tr("you@example.com") }],
+    ok: tr("Send me a link"),
     async submit([email]) {
       await call("POST", "/api/forgot", { email: email.trim() });
       $("#authErr").hidden = true;
-      $("#authOk").textContent = `Check your email. If ${email.trim()} has an account, a link to choose a new password is on its way. It works for one hour. No email after a few minutes? Look in your spam folder.`;
+      $("#authOk").textContent = tr("Check your email. If {email} has an account, a link to choose a new password is on its way. It works for one hour. No email after a few minutes? Look in your spam folder.", { email: email.trim() });
       $("#authOk").hidden = false;
     },
   }));
@@ -2263,27 +2407,29 @@
     e.preventDefault();
     const err = $("#authErr"); err.hidden = true;
     const email = $("#aEmail").value.trim(), password = $("#aPass").value;
-    if (!email || !password) { err.textContent = "Fill in your email and password."; err.hidden = false; return; }
+    if (!email || !password) { err.textContent = tr("Fill in your email and password."); err.hidden = false; return; }
     $("#authSubmit").disabled = true;
     try {
-      const d = await call("POST", mode === "signup" ? "/api/signup" : "/api/login", { email, password, name: $("#aName").value.trim(), today: isoDate(new Date()), remember: $("#aRemember").checked });
+      const d = await call("POST", mode === "signup" ? "/api/signup" : "/api/login", { email, password, name: $("#aName").value.trim(), today: isoDate(new Date()), remember: $("#aRemember").checked, ...(mode === "signup" ? { lang: WTi18n.lang } : {}) });
       // A brand-new account that came from an invite joins that family straight away.
       const token = pendingJoin();
       if (token && mode === "signup" && !d.user.demo) {
         clearJoin();
-        try { const j = await call("POST", "/api/join", { token }); showSignedIn(j.user); toast(`Welcome to ${j.user.family.name || "the family"}`); }
+        try { const j = await call("POST", "/api/join", { token }); showSignedIn(j.user); toast(j.user.family.name ? tr("Welcome to {family}", { family: j.user.family.name }) : tr("Welcome to the family")); }
         catch (ex) { showSignedIn(d.user); toast(ex.message); }
         pkOffer();
         return;
       }
       showSignedIn(d.user);
-      if (d.user.demo) setTimeout(() => toast("Welcome to the demo. Try anything: this copy is all yours.", { label: "Got it", run() {} }), 900);
+      if (d.user.demo) setTimeout(() => toast(tr("Welcome to the demo. Try anything: this copy is all yours."), { label: tr("Got it"), run() {} }), 900);
       else pkOffer();
     } catch (ex) { err.textContent = ex.message; err.hidden = false; }
     finally { $("#authSubmit").disabled = false; }
   });
 
+  // Signed in: shows the app. Returns false when the page reloads first, to show the account's own language.
   function showSignedIn(u) {
+    if (langFollow(u)) return false;
     user = u; kids = u.kids || [];
     pkStop();
     $("#landing").hidden = true; $("#app").hidden = false;
@@ -2294,6 +2440,7 @@
     loadRecipes(); loadWeek(); loadShared(); loadRatings();
     loadFamily().then(offerJoin);
     takeSave();
+    return true;
   }
   function showSignedOut() {
     for (const d of $$("dialog[open]")) d.close();
@@ -2319,7 +2466,8 @@
     try {
       const info = await call("POST", "/api/join-info", { token });
       if (user) return;
-      note.textContent = `${info.by || "Someone"} invited you to join ${info.family}. Create an account, or sign in if you already have one, and you're in.`;
+      note.textContent = info.by ? tr("{name} invited you to join {family}. Create an account, or sign in if you already have one, and you're in.", { name: info.by, family: info.family })
+        : tr("Someone invited you to join {family}. Create an account, or sign in if you already have one, and you're in.", { family: info.family });
       note.hidden = false; setMode("signup");
     } catch (e) { clearJoin(); note.textContent = e.message; note.hidden = false; }
   }
@@ -2329,13 +2477,14 @@
     clearJoin();
     let info;
     try { info = await call("POST", "/api/join-info", { token }); } catch (e) { toast(e.message); return; }
-    if (info.already) { toast(`You're already in ${info.family}`); return; }
-    if (user.demo) { toast("To join a family, sign out of the demo and open the invite again."); return; }
+    if (info.already) { toast(tr("You're already in {family}", { family: info.family })); return; }
+    if (user.demo) { toast(tr("To join a family, sign out of the demo and open the invite again.")); return; }
     const alone = !together();
-    const text = `${info.by ? `${info.by} invited you. ` : ""}You'll share one week, one recipe box, one shopping list and the kids' ratings.`
-      + (alone ? " Your recipes, meals and ratings come with you." : ` You'll leave ${fam?.name || "your current family"}, and what's planned there stays with them.`);
-    if (!(await confirmSheet(`Join ${info.family}?`, text, "Join"))) return;
-    try { const d = await call("POST", "/api/join", { token }); showSignedIn(d.user); toast(`Welcome to ${info.family}`); }
+    const text = [info.by ? tr("{name} invited you.", { name: info.by }) : "", tr("You'll share one week, one recipe box, one shopping list and the kids' ratings."),
+      alone ? tr("Your recipes, meals and ratings come with you.")
+        : fam?.name ? tr("You'll leave {family}, and what's planned there stays with them.", { family: fam.name }) : tr("You'll leave your current family, and what's planned there stays with them.")].filter(Boolean).join(" ");
+    if (!(await confirmSheet(tr("Join {family}?", { family: info.family }), text, tr("Join")))) return;
+    try { const d = await call("POST", "/api/join", { token }); showSignedIn(d.user); toast(tr("Welcome to {family}", { family: info.family })); }
     catch (e) { toast(e.message); }
   }
 
@@ -2352,7 +2501,8 @@
     try { sessionStorage.setItem(SAVE_KEY, saveMemo); } catch {}
     history.replaceState(null, "", location.pathname + "#recipes");
   }
-  const saveNoteText = () => `${mode === "signup" ? "Create a free account" : "Sign in"} and “${saveInfo.title}” goes straight into your recipe box.`;
+  const saveNoteText = () => (mode === "signup" ? tr("Create a free account and “{title}” goes straight into your recipe box.", { title: saveInfo.title })
+    : tr("Sign in and “{title}” goes straight into your recipe box.", { title: saveInfo.title }));
   async function showSaveNote() {
     const token = pendingSave(), note = $("#joinNote"); if (!token) return;
     try {
@@ -2373,7 +2523,7 @@
       if (view !== "recipes") location.hash = "#recipes";
       openDetail({ kind: "mine", id: d.recipe.id });
       haptic();
-      toast(d.already ? "It's already in your recipe box" : "Saved to your recipe box");
+      toast(d.already ? tr("It's already in your recipe box") : tr("Saved to your recipe box"));
     } catch (e) { toast(e.message); }
   }
 
@@ -2392,19 +2542,88 @@
   window.addEventListener("focus", () => syncNow());
   setInterval(() => { if (together()) syncNow(true); }, 30000);
 
-  hydrate();
-  setMode("signin");
+  // ---------- the language: chosen on this device or in Family & settings, and kept with the account ----------
+  const LANG_TRIED = "wt-lang-tried", NEW_PW = "wt-new-pw";
+  const session = (k, v) => { try { if (v === undefined) return sessionStorage.getItem(k) || ""; if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch {} return ""; };
+  // The account's language wins: switch this device to it (one reload). An account without one takes this device's choice.
+  // Returns true when the page is reloading.
+  function langFollow(u) {
+    const want = u?.lang || "";
+    if (want && WTi18n.CODES.includes(want) && want !== WTi18n.lang) {
+      WTi18n.remember(want);
+      // Only when the reload will really show it, and once per tab, so a blocked storage can never loop.
+      if (WTi18n.stored() === want && session(LANG_TRIED) !== want) { session(LANG_TRIED, want); location.reload(); return true; }
+      return false;
+    }
+    session(LANG_TRIED, null);
+    const mine = WTi18n.stored();
+    if (!want && u && !u.demo && WTi18n.CODES.includes(mine)) {
+      call("PUT", "/api/prefs", { lang: mine }).then((d) => { if (user && d.lang) user.lang = d.lang; }).catch((e) => console.error(e));
+    }
+    return false;
+  }
+  const langOptions = () => WTi18n.LANGS.map((l) => `<option value="${esc(l.code)}" lang="${esc(l.code)}" translate="no">${esc(l.name)}</option>`).join("");
+  // Signed out: the little picker in the corner of the welcome page.
+  $("#langPick").addEventListener("change", (e) => {
+    const code = e.target.value; if (code === WTi18n.lang) return;
+    WTi18n.remember(code); location.reload();
+  });
+  // Family & settings: language (the page reloads in it) and measures.
+  function renderPrefs() {
+    const sl = $("#setLang");
+    if (!sl.options.length) sl.innerHTML = langOptions();
+    sl.value = WTi18n.lang; sl.disabled = false;
+    $("#setUnits").value = user?.units === "metric" ? "metric" : "";
+  }
+  $("#setLang").addEventListener("change", async (e) => {
+    const sl = e.target, code = sl.value; if (code === WTi18n.lang) return;
+    sl.disabled = true;
+    try {
+      await call("PUT", "/api/prefs", { lang: code });
+      WTi18n.remember(code); location.reload();
+    } catch (ex) { toast(ex.message); sl.value = WTi18n.lang; sl.disabled = false; }
+  });
+  $("#setUnits").addEventListener("change", async (e) => {
+    const units = e.target.value === "metric" ? "metric" : "", before = user?.units || "";
+    try {
+      const d = await call("PUT", "/api/prefs", { units });
+      if (user) user.units = typeof d.units === "string" ? d.units : units;
+      for (const v of recipeView.values()) delete v.metric; // every recipe follows the new choice again
+      toast(tr("Saved"));
+    } catch (ex) { toast(ex.message); e.target.value = before; }
+  });
+
+  // ---------- start ----------
   // A one-time sign-in link (#signin=...) signs in once, then asks for a new password.
   const linkToken = /^#signin=([A-Za-z0-9_-]{16,})$/.exec(location.hash)?.[1];
-  if (linkToken) {
-    history.replaceState(null, "", location.pathname + "#week");
-    call("POST", "/api/link-login", { token: linkToken })
-      .then((d) => { showSignedIn(d.user); if (d.choosePassword) setTimeout(() => openPasswordSheet(true), 500); })
-      .catch((ex) => {
-        showSignedOut(); $("#authErr").textContent = ex.message; $("#authErr").hidden = false;
-        call("GET", "/api/me").then((d) => { mailOn = !!d.mail; pkOrigin = d.passkeys || ""; $("#forgotHint").hidden = mailOn; $("#forgotRow").hidden = !mailOn; pkArm(); }).catch(() => {});
-      });
-  } else call("GET", "/api/me").then((d) => { mailOn = !!d.mail; pkOrigin = d.passkeys || ""; d.user ? showSignedIn(d.user) : showSignedOut(); }).catch(showSignedOut);
+  if (linkToken) history.replaceState(null, "", location.pathname + "#week");
+  const meFlags = (d) => { mailOn = !!d.mail; pkOrigin = d.passkeys || ""; serverTranslate = !!d.translate; };
+  // After a reload for the language: the sign-in link's "choose a new password" still comes up.
+  const askNewPassword = () => { if (session(NEW_PW)) { session(NEW_PW, null); setTimeout(() => openPasswordSheet(true), 500); } };
+  async function boot() {
+    // Who is signed in is asked while the words for the chosen language load; nothing is drawn before both are known.
+    const me = linkToken ? null : call("GET", "/api/me");
+    me?.catch(() => {});
+    try { await WTi18n.ready; } catch (e) { console.error(e); }
+    setupDates();
+    try { WTi18n.apply(document.body); } catch (e) { console.error(e); }
+    hydrate();
+    $("#langPick").innerHTML = langOptions(); $("#langPick").value = WTi18n.lang;
+    setMode("signin");
+    if (linkToken) {
+      call("POST", "/api/link-login", { token: linkToken })
+        .then((d) => {
+          if (!showSignedIn(d.user)) { if (d.choosePassword) session(NEW_PW, "1"); return; }
+          if (d.choosePassword) setTimeout(() => openPasswordSheet(true), 500);
+          call("GET", "/api/me").then((m) => { serverTranslate = !!m.translate; }).catch(() => {});
+        })
+        .catch((ex) => {
+          showSignedOut(); $("#authErr").textContent = ex.message; $("#authErr").hidden = false;
+          call("GET", "/api/me").then((d) => { meFlags(d); $("#forgotHint").hidden = mailOn; $("#forgotRow").hidden = !mailOn; pkArm(); }).catch(() => {});
+        });
+    } else me.then((d) => { meFlags(d); if (!d.user) showSignedOut(); else if (showSignedIn(d.user)) askNewPassword(); }).catch(showSignedOut);
+  }
+  boot().catch((e) => console.error(e));
   // Opening a sign-in link in a tab that already shows the app only changes the #, so start fresh.
   window.addEventListener("hashchange", () => { if (/^#(signin|join|save)=/.test(location.hash)) location.reload(); });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {

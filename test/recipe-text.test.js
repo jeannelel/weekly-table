@@ -213,3 +213,70 @@ test("a 'Tip:' line after the method is a note", () => {
   assert.deepEqual(r.steps[0].items, ["Heat the oven.", "Bake for 40 minutes."]);
   assert.deepEqual(r.notes, ["Lovely with custard.", "Se garde 2 jours."]);
 });
+
+test("metric: cups become grams or ml, the rest of the line stays", () => {
+  const m = (l, o) => RT.toMetric(l, o);
+  assert.equal(m("1 1/2 cups all-purpose flour, sifted"), "190 g all-purpose flour, sifted");
+  assert.equal(m("1/2 cup packed brown sugar"), "110 g packed brown sugar");
+  assert.equal(m("2 sticks unsalted butter, softened"), "225 g unsalted butter, softened");
+  assert.equal(m("2-3 cups chicken stock"), "480–720 ml chicken stock");
+  assert.equal(m("2 cups coconut milk"), "480 ml coconut milk");
+  assert.equal(m("1 lb ground beef"), "455 g ground beef");
+  assert.equal(m("a cup of rice"), "185 g rice");
+  assert.equal(m("1 tasse de farine"), "125 g de farine");
+  // The cup words a translated recipe uses, in every app language.
+  assert.equal(m("2 koppar mjölk", { comma: true }), "480 ml mjölk");
+  assert.equal(m("1 kopp mjöl"), "125 g mjöl");
+  assert.equal(m("1 1/2 Tassen Mehl"), "190 g Mehl");
+  assert.equal(m("1 taza de harina"), "125 g de harina");
+  assert.equal(m("6 cups water"), "1.45 l water");
+  assert.equal(m("6 cups water", { comma: true }), "1,45 l water");
+  // The author's own metric amount wins.
+  assert.equal(m("1 cup (240 ml) whole milk"), "240 ml whole milk");
+  assert.equal(m("8 oz/225 g spaghetti"), "225 g spaghetti");
+  // Nothing to convert: unchanged.
+  for (const l of ["1 tbsp olive oil", "2 large eggs", "200 g butter", "Salt and pepper"]) assert.equal(m(l), l);
+  // Pack sizes and pieces.
+  assert.equal(m("1 (14-ounce) can diced tomatoes"), "1 (395 g) can diced tomatoes");
+  assert.equal(m("1 2-inch piece ginger, grated"), "1 piece ginger (5 cm), grated");
+});
+
+test("metric: oven temperatures, pans and amounts inside steps", () => {
+  const t = RT.metricText;
+  assert.equal(t("Preheat the oven to 350°F (180°C)."), "Preheat the oven to 180°C.");
+  assert.equal(t("Bake at 375 degrees F for 25 minutes."), "Bake at 190°C for 25 minutes.");
+  assert.equal(t("Heat oven to 425F. Grease a 9x13-inch pan."), "Heat oven to 220°C. Grease a 23x33 cm pan.");
+  assert.equal(t("Bake at 325-350°F"), "Bake at 160–180°C");
+  assert.equal(t("Cook to 165°F inside."), "Cook to 74°C inside.");
+  assert.equal(t("Add ½ cup of the pasta water and 1 lb shrimp."), "Add 120 ml of the pasta water and 455 g shrimp.");
+  assert.equal(t("Heat oven to 180C/160C fan/350F/gas 4."), "Heat oven to 180C/160C fan/gas 4.");
+  for (const s of ["Bake for 20 minutes.", "Fold in 2 eggs.", "Add 2 tbsp butter.", "Cut into 4 pieces."]) assert.equal(t(s), s);
+});
+
+test("metric: knows when a recipe has anything to convert", () => {
+  assert.equal(RT.hasImperial(RT.parse("INGREDIENTS\n- 1 cup sugar\n- 2 eggs\n\nMETHOD\n1. Mix.")), true);
+  assert.equal(RT.hasImperial(RT.parse("INGREDIENTS\n- 200 g sugar\n- 2 eggs\n\nMETHOD\n1. Bake at 350°F.")), true);
+  assert.equal(RT.hasImperial(RT.parse("INGREDIENTS\n- 200 g sugar\n- 2 eggs\n\nMETHOD\n1. Bake at 180°C for 20 minutes.")), false);
+});
+
+test("headings and facts in every app language read back the same", () => {
+  const src = "Pancakes\n\nServes 4  ·  Prep: 10 min  ·  Cook: 20 min\n\nINGREDIENTS\n- 1 1/2 cups flour\n- 1 cup milk\n\nMETHOD\n1. Mix until smooth.\n2. Fry for 2 minutes each side.\n\nNOTES\n- Keeps for a day.";
+  const r = RT.parse(src, { title: true });
+  const key = (x) => JSON.stringify([x.yield, x.times, x.ingredients, x.steps, x.notes]);
+  const sets = {
+    fr: { serves: "Portions", makes: "Donne", prep: "Préparation", cook: "Cuisson", rest: "Repos", total: "Temps total", ingredients: "Ingrédients", method: "Préparation", notes: "Notes" },
+    sv: { serves: "Portioner", makes: "Ger", prep: "Förberedelse", cook: "Tillagningstid", rest: "Vilotid", total: "Totaltid", ingredients: "Ingredienser", method: "Gör så här", notes: "Anteckningar" },
+    de: { serves: "Portionen", makes: "Ergibt", prep: "Vorbereitung", cook: "Kochzeit", rest: "Ruhezeit", total: "Gesamtzeit", ingredients: "Zutaten", method: "Zubereitung", notes: "Notizen" },
+    es: { serves: "Raciones", makes: "Rinde", prep: "Preparación", cook: "Cocción", rest: "Reposo", total: "Tiempo total", ingredients: "Ingredientes", method: "Preparación", notes: "Notas" },
+  };
+  for (const [code, labels] of Object.entries(sets)) assert.equal(key(RT.parse(RT.format(r, { labels }))), key(r), code);
+});
+
+test("guesses the language a recipe is written in", () => {
+  assert.equal(RT.detectLang("Mix the flour with the milk until smooth, then add the eggs and cook for 2 minutes in a large pan."), "en");
+  assert.equal(RT.detectLang("Faire fondre le beurre dans une casserole. Ajouter la farine et mélanger pendant 2 minutes, puis verser le lait."), "fr");
+  assert.equal(RT.detectLang("Smält smöret i en kastrull. Tillsätt mjölet och vispa i 2 minuter, häll sedan i mjölken och låt koka."), "sv");
+  assert.equal(RT.detectLang("Die Butter in einem Topf schmelzen. Das Mehl hinzufügen und 2 Minuten rühren, dann die Milch zugeben."), "de");
+  assert.equal(RT.detectLang("Derretir la mantequilla en una cazuela. Añadir la harina y mezclar durante 2 minutos, luego agregar la leche."), "es");
+  assert.equal(RT.detectLang("Pancakes"), "");
+});
